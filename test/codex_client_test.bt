@@ -78,3 +78,80 @@ TestCase subclass: CodexClientTest
   testExtractRateLimitsNilWhenMissing =>
     msg := #{"params" => #{}}
     self assert: (CodexClient extractRateLimits: msg) equals: nil
+
+  // --- JSON null is treated like a missing key ---
+  testSettingsDefaultMissingAndNullConfigValues =>
+    defaults := #{#command => "codex app-server", #readTimeoutMs => 5000}
+    self assert: (CodexClient settingsFrom: #{}) equals: defaults
+    self assert: (CodexClient settingsFrom: #{
+      "command" => nil,
+      "readTimeoutMs" => nil
+    }) equals: defaults
+    given := CodexClient settingsFrom: #{"command" => "c", "readTimeoutMs" => 7}
+    self assert: (given at: #command) equals: "c"
+    self assert: (given at: #readTimeoutMs) equals: 7
+
+  testStartWithNullConfigValues =>
+    client := CodexClient
+      start: "/tmp"
+      config: #{"command" => nil, "readTimeoutMs" => nil}
+      onEvent: nil
+    self assert: client isAlive
+    self assert: client stop equals: #ok
+
+  testExtractUsageNullParams =>
+    self assert: (CodexClient extractUsage: #{"params" => nil}) equals: nil
+    self assert: (CodexClient extractRateLimits: #{"params" => nil}) equals: nil
+
+  testExtractUsageNullPreferredShapeFallsThrough =>
+    msg := #{
+      "params" => #{
+        "tokenUsage" => nil,
+        "total_token_usage" => nil,
+        "usage" => #{
+          "input_tokens" => 3,
+          "output_tokens" => 4,
+          "total_tokens" => 7
+        }
+      }
+    }
+    usage := CodexClient extractUsage: msg
+    self assert: (usage at: "total") equals: 7
+
+  testExtractUsageNullCountersFallBackThenZero =>
+    msg := #{
+      "params" => #{
+        "usage" => #{
+          "input_tokens" => nil,
+          "inputTokens" => 5,
+          "output_tokens" => nil,
+          "total_tokens" => nil
+        }
+      }
+    }
+    usage := CodexClient extractUsage: msg
+    self assert: (usage at: "input") equals: 5
+    self assert: (usage at: "output") equals: 0
+    self assert: (usage at: "total") equals: 0
+
+  testExtractRateLimitsNullSnakeFallsBackToCamel =>
+    msg := #{
+      "params" => #{"rate_limits" => nil, "rateLimits" => #{"requests" => 9}}
+    }
+    self assert: ((CodexClient extractRateLimits: msg) at: "requests") equals: 9
+    self assert: (CodexClient extractRateLimits: #{
+      "params" => #{"rate_limits" => nil}
+    }) equals: nil
+
+  testObjectOrDefaultsNullAndNonObjects =>
+    // Response reads (`result`, `thread`, `turn`) go through this, so a null
+    // there reads as {} instead of raising on `nil at:`.
+    self assert: (CodexClient objectOr: nil) equals: #{}
+    self assert: (CodexClient objectOr: 5) equals: #{}
+    self assert: (CodexClient objectOr: #{"id" => 1}) equals: #{"id" => 1}
+
+  testExtractRateLimitsNonObjectSnakeFallsBackToCamel =>
+    msg := #{
+      "params" => #{"rate_limits" => #(), "rateLimits" => #{"requests" => 9}}
+    }
+    self assert: ((CodexClient extractRateLimits: msg) at: "requests") equals: 9

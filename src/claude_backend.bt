@@ -402,8 +402,16 @@ typed Actor subclass: ClaudeBackend
   /// continues streaming (nil) — except AskUserQuestion, which needs a
   /// human: deny it and end the turn like CodexClient does.
   handlePermissionAsk: request :: Dictionary requestId: requestId :: String -> Result(Dictionary, AgentError) | Nil =>
-    toolName := request at: "tool_name" ifAbsent: ["unknown"]
-    input := request at: "input" ifAbsent: [#{}]
+    // `tool_name` / `input` may be missing or null; either takes the default.
+    #{?"tool_name" => rawName, ?"input" => rawInput} := request
+    toolName := rawName match: [
+      s :: String -> s;
+      _ -> "unknown"
+    ]
+    input := rawInput match: [
+      d :: Dictionary -> d;
+      _ -> #{}
+    ]
     toolName =:= "AskUserQuestion"
       ifTrue: [
         Logger warn: "claude requires user input, failing turn"
