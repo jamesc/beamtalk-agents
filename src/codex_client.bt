@@ -44,6 +44,22 @@ typed Actor subclass: CodexClient
       _ -> #{}
     ]
 
+  /// Decodes one stdout line to a JSON object, or nil. Malformed JSON and
+  /// valid JSON that is not an object (`null`, a number, string or array)
+  /// answer nil: callers skip the line, as for any non-JSON line.
+  class decodeObject: line :: Binary -> Dictionary | Nil =>
+    parsed := [
+      Json parse: line asStringUnchecked
+    ] on: Error do: [:e | Result error: e message]
+    parsed
+      ifOk: [:value |
+        value match: [
+          d :: Dictionary -> d;
+          _ -> nil
+        ]
+      ]
+      ifError: [:_e | nil]
+
   // --- Token and rate-limit extraction ---
 
   /// Extracts token usage counters from a codex event message, or nil.
@@ -195,20 +211,18 @@ typed Actor subclass: CodexClient
     // BT-4172: readLine: answers bytes; convert for the log.
     Logger debug: "codex << " ++ line asStringUnchecked
 
-    ([Json parse: line] on: Error do: [:e | Result error: e message])
-      ifOk: [:parsedMsg |
-        msgId := parsedMsg at: "id" ifAbsent: [nil]
-        msgId == expectedId ifTrue: [^Result ok: parsedMsg]
-        // Notification or different response — emit as event
-        method := parsedMsg at: "method" ifAbsent: ["?"]
-        Logger debug: "codex event: " ++ method displayString
-        self emitEvent: parsedMsg
-        self readUntilResponse: expectedId deadline: deadline
+    parsedMsg := CodexClient decodeObject: line
+    parsedMsg isNil
+      ifTrue: [
+        Logger debug: "codex non-object line, skipping"
+        ^self readUntilResponse: expectedId deadline: deadline
       ]
-      ifError: [:_e |
-        Logger debug: "codex non-JSON line, skipping"
-        self readUntilResponse: expectedId deadline: deadline
-      ]
+    #{?"id" => msgId, ?"method" => method} := parsedMsg
+    msgId == expectedId ifTrue: [^Result ok: parsedMsg]
+    // Notification or different response — emit as event
+    Logger debug: "codex event: " ++ (method ifNil: ["?"]) displayString
+    self emitEvent: parsedMsg
+    self readUntilResponse: expectedId deadline: deadline
 
   // --- Session startup handshake ---
 
@@ -338,11 +352,13 @@ typed Actor subclass: CodexClient
     // BT-4172: readLine: answers bytes; convert for the log.
     Logger debug: "codex << " ++ line asStringUnchecked
 
-    ([
-      Json parse: line
-    ] on: Error do: [:e |
-      Result error: e message
-    ]) ifOk: [:msg | self handleStreamMessage: msg] ifError: [:_e | nil]
+    msg := CodexClient decodeObject: line
+    msg isNil
+      ifTrue: [
+        Logger debug: "codex non-object line, skipping"
+        ^nil
+      ]
+    self handleStreamMessage: msg
 
   handleStreamMessage: msg :: Dictionary -> Result(Dictionary, CodexError) | Nil =>
     method := msg at: "method" ifAbsent: [nil]

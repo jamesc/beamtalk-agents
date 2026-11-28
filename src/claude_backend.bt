@@ -346,7 +346,9 @@ typed Actor subclass: ClaudeBackend
     nil
 
   handleResult: msg :: Dictionary -> Result(Dictionary, AgentError) =>
-    subtype := msg at: "subtype" ifAbsent: ["success"]
+    // A present `"subtype": null` reads like a missing key (ADR 0155).
+    #{?"subtype" => rawSubtype} := msg
+    subtype := rawSubtype ifNil: ["success"]
     self emitEvent: msg
     subtype match: [
       "success" -> (self turnCompleted: msg);
