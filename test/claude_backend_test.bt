@@ -81,6 +81,37 @@ TestCase subclass: ClaudeBackendTest
     self assert: (given at: #command) equals: "c"
     self assert: (given at: #readTimeoutMs) equals: 7
 
+  testPermissionAskWithNullFieldsIsAnsweredWithDefaults =>
+    // A `can_use_tool` request whose `tool_name` or `input` is JSON null takes
+    // the defaults ("unknown", {}), like a missing key. Under bypassPermissions
+    // the allow reply must echo an object `updatedInput`, never null.
+    dir := (File absolutePath: "target/bt-test-tmp/claude-null-ask") unwrap
+    File mkdirAll: dir
+    script := dir ++ "/fake_claude.sh"
+    out := dir ++ "/stdin.txt"
+    File writeAll: script contents: "#!/bin/sh\ncat > " ++ out ++ "\n"
+    Erlang file change_mode: script mode: 493
+    backend := ClaudeBackend
+      start: dir
+      config: #{"command" => script, "permissionMode" => "bypassPermissions"}
+      onEvent: nil
+    self assert: backend launch isOk
+    self
+      assert: (backend handlePermissionAsk: #{
+        "tool_name" => nil,
+        "input" => nil
+      } requestId: "r1")
+      equals: nil
+    backend stopProcess
+    backend stop
+    line := ((File readAll: out) unwrap lines) first
+    reply :: Dictionary := (Json parse: line) unwrap
+    outer :: Dictionary := reply at: "response"
+    inner :: Dictionary := outer at: "response"
+    self assert: (inner at: "behavior") equals: "allow"
+    self assert: (inner at: "updatedInput") equals: #{}
+    File deleteAll: dir
+
   // --- Launch args ---
   testLaunchArgsDefaults =>
     args := ClaudeBackend launchArgs: #{} resumeSessionId: nil

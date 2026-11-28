@@ -21,51 +21,83 @@ typed Actor subclass: CodexClient
 
   /// Spawns a new CodexClient actor bound to the given workspace directory.
   class start: workspacePath :: String config: config :: Dictionary onEvent: callback :: Block(Dictionary, Object) | Nil -> CodexClient =>
+    settings := self settingsFrom: config
     self
-      spawnWith: #{
-        #workspacePath => workspacePath,
-        #command => (config at: "command" ifAbsent: ["codex app-server"]),
-        #readTimeoutMs => (config at: "readTimeoutMs" ifAbsent: [5000]),
-        #onEvent => callback,
-        #nextId => 1
-      }
+      spawnWith: (settings
+        |> at: #workspacePath put: workspacePath
+        |> at: #onEvent put: callback
+        |> at: #nextId put: 1)
+
+  /// The actor settings `config` asks for. A key that is missing or `null`
+  /// (a config read from JSON) takes its default.
+  class settingsFrom: config :: Dictionary -> Dictionary =>
+    #{?"command" => command, ?"readTimeoutMs" => readTimeoutMs} := config
+    #{
+      #command => (command ifNil: ["codex app-server"]),
+      #readTimeoutMs => (readTimeoutMs ifNil: [5000])
+    }
+
+  /// `value` if it is an object, else `{}` (a JSON `null` or a non-object).
+  class objectOr: value :: Object -> Dictionary =>
+    value match: [
+      d :: Dictionary -> d;
+      _ -> #{}
+    ]
 
   // --- Token and rate-limit extraction ---
 
   /// Extracts token usage counters from a codex event message, or nil.
+  /// A missing or null `params`, shape or counter reads as absent.
   class extractUsage: msg :: Dictionary -> Dictionary | Nil =>
-    // Look for token usage in common payload shapes
-    params := msg at: "params" ifAbsent: [#{}]
+    params := self paramsOf: msg
+    #{
+      ?"tokenUsage" => tokenUsage,
+      ?"total_token_usage" => totalTokenUsage,
+      ?"usage" => plainUsage
+    } := params
     // Try tokenUsage.total (codex format), then total_token_usage, then usage
-    tokenUsage := params at: "tokenUsage" ifAbsent: [nil]
-    usage := tokenUsage match: [
+    total := tokenUsage match: [
       d :: Dictionary -> (d at: "total" ifAbsent: [nil]);
       _ -> nil
     ]
-    usage := usage ifNil: [
-      params at: "total_token_usage" ifAbsent: [
-        params at: "usage" ifAbsent: [nil]
-      ]
-    ]
+    usage := (total ifNil: [totalTokenUsage]) ifNil: [plainUsage]
     usage match: [
-      u :: Dictionary -> #{
-        "input" => (u at: "input_tokens" ifAbsent: [
-          u at: "inputTokens" ifAbsent: [0]
-        ]),
-        "output" => (u at: "output_tokens" ifAbsent: [
-          u at: "outputTokens" ifAbsent: [0]
-        ]),
-        "total" => (u at: "total_tokens" ifAbsent: [
-          u at: "totalTokens" ifAbsent: [0]
-        ])
-      };
+      u :: Dictionary -> (self usageCounters: u);
       _ -> nil
     ]
 
+  /// `{input, output, total}` counters; a missing or null snake_case
+  /// counter falls back to its camelCase spelling, then to zero.
+  class usageCounters: usage :: Dictionary -> Dictionary =>
+    #{
+      ?"input_tokens" => snakeInput,
+      ?"inputTokens" => camelInput,
+      ?"output_tokens" => snakeOutput,
+      ?"outputTokens" => camelOutput,
+      ?"total_tokens" => snakeTotal,
+      ?"totalTokens" => camelTotal
+    } := usage
+    #{
+      "input" => ((snakeInput ifNil: [camelInput]) ifNil: [0]),
+      "output" => ((snakeOutput ifNil: [camelOutput]) ifNil: [0]),
+      "total" => ((snakeTotal ifNil: [camelTotal]) ifNil: [0])
+    }
+
   /// Extracts rate limit info from a codex event message, or nil.
   class extractRateLimits: msg :: Dictionary -> Dictionary | Nil =>
-    params := msg at: "params" ifAbsent: [#{}]
-    params at: "rate_limits" ifAbsent: [params at: "rateLimits" ifAbsent: [nil]]
+    params := self paramsOf: msg
+    #{?"rate_limits" => snake, ?"rateLimits" => camel} := params
+    (snake ifNil: [camel]) match: [
+      d :: Dictionary -> d;
+      _ -> nil
+    ]
+
+  /// The `params` object of a message; missing or null reads as `{}`.
+  class paramsOf: msg :: Dictionary -> Dictionary =>
+    msg match: [
+      #{?"params" => p :: Dictionary = #{}} -> p;
+      _ -> #{}
+    ]
 
   // --- Subprocess lifecycle ---
   terminate: _reason :: Object -> Nil => self stopProcess
@@ -227,8 +259,12 @@ typed Actor subclass: CodexClient
     // Extract thread ID from response
     threadResp
       map: [:threadData |
-        threadResult := threadData at: "result" ifAbsent: [#{}]
-        thread := threadResult at: "thread" ifAbsent: [#{}]
+        threadResult := CodexClient objectOr: (threadData at: "result" ifAbsent: [
+          nil
+        ])
+        thread := CodexClient objectOr: (threadResult at: "thread" ifAbsent: [
+          nil
+        ])
         tid := thread at: "id" ifAbsent: [nil]
         Logger info: "codex session ready" metadata: #{
           "threadId" => tid displayString
@@ -267,8 +303,10 @@ typed Actor subclass: CodexClient
       ]
     turnResp
       map: [:turnData |
-        turnResult := turnData at: "result" ifAbsent: [#{}]
-        turn := turnResult at: "turn" ifAbsent: [#{}]
+        turnResult := CodexClient objectOr: (turnData at: "result" ifAbsent: [
+          nil
+        ])
+        turn := CodexClient objectOr: (turnResult at: "turn" ifAbsent: [nil])
         tuid := turn at: "id" ifAbsent: [nil]
         Logger info: "codex turn started" metadata: #{
           "turnId" => tuid displayString
