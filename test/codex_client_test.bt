@@ -149,3 +149,9 @@ TestCase subclass: CodexClientTest
     self assert: (CodexClient objectOr: nil) equals: #{}
     self assert: (CodexClient objectOr: 5) equals: #{}
     self assert: (CodexClient objectOr: #{"id" => 1}) equals: #{"id" => 1}
+
+  testExtractRateLimitsNonObjectSnakeFallsBackToCamel =>
+    msg := #{
+      "params" => #{"rate_limits" => #(), "rateLimits" => #{"requests" => 9}}
+    }
+    self assert: ((CodexClient extractRateLimits: msg) at: "requests") equals: 9

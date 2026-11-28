@@ -87,9 +87,12 @@ typed Actor subclass: CodexClient
   class extractRateLimits: msg :: Dictionary -> Dictionary | Nil =>
     params := self paramsOf: msg
     #{?"rate_limits" => snake, ?"rateLimits" => camel} := params
-    (snake ifNil: [camel]) match: [
+    snake match: [
       d :: Dictionary -> d;
-      _ -> nil
+      _ -> (camel match: [
+        c :: Dictionary -> c;
+        _ -> nil
+      ])
     ]
 
   /// The `params` object of a message; missing or null reads as `{}`.

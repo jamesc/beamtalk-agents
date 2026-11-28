@@ -4,6 +4,10 @@
 
 TestCase subclass: ClaudeBackendTest
 
+  tearDown =>
+    File deleteAll: "target/bt-test-tmp/claude-null-ask"
+    self
+
   // --- Seam conformance ---
   testBackendsConformToAgentBackend =>
     self assert: (CodexClient conformsTo: #AgentBackend)
@@ -104,6 +108,14 @@ TestCase subclass: ClaudeBackendTest
       equals: nil
     backend stopProcess
     backend stop
+    // `cat` writes the file asynchronously: wait (bounded) for the reply line.
+    waited := 0
+    [(File exists: out) and: [((File readAll: out) unwrap size) > 0]]
+      whileFalse: [
+        waited > 5000 ifTrue: [self fail: "fake claude captured no output"]
+        Erlang timer sleep: 50
+        waited := waited + 50
+      ]
     line := ((File readAll: out) unwrap lines) first
     reply :: Dictionary := (Json parse: line) unwrap
     outer :: Dictionary := reply at: "response"
