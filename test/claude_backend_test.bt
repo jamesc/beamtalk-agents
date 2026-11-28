@@ -4,10 +4,6 @@
 
 TestCase subclass: ClaudeBackendTest
 
-  tearDown =>
-    File deleteAll: "target/bt-test-tmp/claude-null-ask"
-    self
-
   // --- Seam conformance ---
   testBackendsConformToAgentBackend =>
     self assert: (CodexClient conformsTo: #AgentBackend)
@@ -90,6 +86,8 @@ TestCase subclass: ClaudeBackendTest
     // the defaults ("unknown", {}), like a missing key. Under bypassPermissions
     // the allow reply must echo an object `updatedInput`, never null.
     dir := (File absolutePath: "target/bt-test-tmp/claude-null-ask") unwrap
+    // Start clean: a failed earlier run may have left files behind.
+    File deleteAll: dir
     File mkdirAll: dir
     script := dir ++ "/fake_claude.sh"
     out := dir ++ "/stdin.txt"
@@ -106,9 +104,8 @@ TestCase subclass: ClaudeBackendTest
         "input" => nil
       } requestId: "r1")
       equals: nil
-    backend stopProcess
-    backend stop
-    // `cat` writes the file asynchronously: wait (bounded) for the reply line.
+    // `cat` writes the file asynchronously: wait (bounded) for the reply line,
+    // and only then stop the process (stopping first can kill `cat` unread).
     waited := 0
     [(File exists: out) and: [((File readAll: out) unwrap size) > 0]]
       whileFalse: [
@@ -116,6 +113,8 @@ TestCase subclass: ClaudeBackendTest
         Erlang timer sleep: 50
         waited := waited + 50
       ]
+    backend stopProcess
+    backend stop
     line := ((File readAll: out) unwrap lines) first
     reply :: Dictionary := (Json parse: line) unwrap
     outer :: Dictionary := reply at: "response"
@@ -123,6 +122,57 @@ TestCase subclass: ClaudeBackendTest
     self assert: (inner at: "behavior") equals: "allow"
     self assert: (inner at: "updatedInput") equals: #{}
     File deleteAll: dir
+
+  testResultWithNullSubtypeIsSuccess =>
+    // A present `"subtype": null` reads like a missing key: success.
+    backend := ClaudeBackend
+      start: "/tmp"
+      config: #{}
+      onEvent: nil
+    self assert: (backend handleResult: #{
+      "type" => "result",
+      "subtype" => nil
+    }) isOk
+    self assert: (backend handleResult: #{"type" => "result"}) isOk
+    self
+      assert: (backend handleResult: #{
+        "type" => "result",
+        "subtype" => "error_max_turns"
+      }) isError
+    backend stop
+
+  testStreamSkipsNullNonObjectAndMalformedLines =>
+    // null, number, array, string and malformed lines are skipped (logged at
+    // debug, like any non-JSON line); the turn still reaches its result.
+    dir := (File absolutePath: "target/bt-test-tmp/claude-stream") unwrap
+    // Start clean: a failed earlier run may have left files behind.
+    File deleteAll: dir
+    File mkdirAll: dir
+    script := dir ++ "/fake_claude.sh"
+    result := Json generate: #{"type" => "result", "subtype" => nil}
+    File
+      writeAll: script
+      contents: "#!/bin/sh\nprintf '%s\\n' 'null' '[]' '42' '""str""' 'not json' '"
+        ++ result
+        ++ "'\ncat > /dev/null\n"
+    Erlang file change_mode: script mode: 493
+    backend := ClaudeBackend
+      start: dir
+      config: #{"command" => script}
+      onEvent: nil
+    self assert: backend launch isOk
+    outcome := nil
+    steps := 0
+    [outcome isNil and: [steps < 30]]
+      whileTrue: [
+        outcome := backend streamStep
+        steps := steps + 1
+      ]
+    backend stopProcess
+    backend stop
+    File deleteAll: dir
+    self assert: outcome isNil not
+    self assert: outcome isOk
 
   // --- Launch args ---
   testLaunchArgsDefaults =>

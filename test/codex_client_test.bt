@@ -155,3 +155,51 @@ TestCase subclass: CodexClientTest
       "params" => #{"rate_limits" => #(), "rateLimits" => #{"requests" => 9}}
     }
     self assert: ((CodexClient extractRateLimits: msg) at: "requests") equals: 9
+
+  /// Writes an executable fake `codex` that prints `lines`, then drains stdin.
+  fakeCodex: lines :: List(String) in: dir :: String -> String =>
+    File deleteAll: dir
+    File mkdirAll: dir
+    script := dir ++ "/fake_codex.sh"
+    quoted := lines inject: "" into: [:acc :l | acc ++ " '" ++ l ++ "'"]
+    File writeAll: script contents: "#!/bin/sh\nprintf '%s\\n'" ++ quoted ++ "\ncat > /dev/null\n"
+    Erlang file change_mode: script mode: 493
+    script
+
+  testStreamSkipsNullNonObjectAndMalformedLines =>
+    dir := (File absolutePath: "target/bt-test-tmp/codex-stream-a") unwrap
+    done := Json generate: #{"method" => "turn/completed"}
+    nullMethod := Json generate: #{"method" => nil}
+    script := self fakeCodex: #("null", "[]", "42", """str""", "not json", nullMethod, done) in: dir
+    client := CodexClient
+      start: dir
+      config: #{"command" => script}
+      onEvent: nil
+    self assert: client launch isOk
+    outcome := nil
+    steps := 0
+    [outcome isNil and: [steps < 30]]
+      whileTrue: [
+        outcome := client streamStep
+        steps := steps + 1
+      ]
+    client stopProcess
+    client stop
+    File deleteAll: dir
+    self assert: outcome isNil not
+    self assert: outcome isOk
+
+  testResponseReaderSkipsNullNonObjectAndMalformedLines =>
+    dir := (File absolutePath: "target/bt-test-tmp/codex-stream-b") unwrap
+    reply := Json generate: #{"id" => 7, "result" => #{"ok" => true}}
+    script := self fakeCodex: #("null", "[]", "42", """str""", "not json", reply) in: dir
+    client := CodexClient
+      start: dir
+      config: #{"command" => script}
+      onEvent: nil
+    self assert: client launch isOk
+    response := client readResponse: 7 timeout: 5000
+    client stopProcess
+    client stop
+    File deleteAll: dir
+    self assert: response isOk
