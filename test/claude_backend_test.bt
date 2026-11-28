@@ -86,6 +86,8 @@ TestCase subclass: ClaudeBackendTest
     // the defaults ("unknown", {}), like a missing key. Under bypassPermissions
     // the allow reply must echo an object `updatedInput`, never null.
     dir := (File absolutePath: "target/bt-test-tmp/claude-null-ask") unwrap
+    // Start clean: a failed earlier run may have left files behind.
+    File deleteAll: dir
     File mkdirAll: dir
     script := dir ++ "/fake_claude.sh"
     out := dir ++ "/stdin.txt"
@@ -143,6 +145,8 @@ TestCase subclass: ClaudeBackendTest
     // null, number, array, string and malformed lines are skipped (logged at
     // debug, like any non-JSON line); the turn still reaches its result.
     dir := (File absolutePath: "target/bt-test-tmp/claude-stream") unwrap
+    // Start clean: a failed earlier run may have left files behind.
+    File deleteAll: dir
     File mkdirAll: dir
     script := dir ++ "/fake_claude.sh"
     result := Json generate: #{"type" => "result", "subtype" => nil}

@@ -158,6 +158,7 @@ TestCase subclass: CodexClientTest
 
   /// Writes an executable fake `codex` that prints `lines`, then drains stdin.
   fakeCodex: lines :: List(String) in: dir :: String -> String =>
+    File deleteAll: dir
     File mkdirAll: dir
     script := dir ++ "/fake_codex.sh"
     quoted := lines inject: "" into: [:acc :l | acc ++ " '" ++ l ++ "'"]
