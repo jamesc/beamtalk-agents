@@ -39,14 +39,6 @@ jobs:
           fi
           beamtalk --version
 
-      - name: TEMP diagnose beamtalk-exec
-        run: |
-          ls -la "$HOME/.beamtalk/bin" "$HOME/.beamtalk" || true
-          which beamtalk beamtalk-exec || true
-          cmd //c "where beamtalk-exec" || true
-          echo "WINPATH: $(cmd //c 'echo %PATH%')" | head -c 600
-          echo "$PATH" | tr ':' '\n' | head -20
-
       - name: Install just
         uses: extractions/setup-just@v3
 
