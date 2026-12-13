@@ -32,7 +32,7 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
             curl -fsSL https://beamtalk.dev/install.sh | sh -s -- --nightly
-            echo "$HOME/.beamtalk/bin" >> "$GITHUB_PATH"
+            cygpath -w "$HOME/.beamtalk/bin" >> "$GITHUB_PATH"
             export PATH="$HOME/.beamtalk/bin:$PATH"
           else
             curl -fsSL https://beamtalk.dev/install.sh | sudo sh -s -- --nightly --prefix /usr/local
@@ -43,6 +43,8 @@ jobs:
         run: |
           ls -la "$HOME/.beamtalk/bin" "$HOME/.beamtalk" || true
           which beamtalk beamtalk-exec || true
+          cmd //c "where beamtalk-exec" || true
+          echo "WINPATH: $(cmd //c 'echo %PATH%')" | head -c 600
           echo "$PATH" | tr ':' '\n' | head -20
 
       - name: Install just
