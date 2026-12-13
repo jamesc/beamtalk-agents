@@ -118,6 +118,19 @@ typed Actor subclass: CodexClient
       _ -> #{}
     ]
 
+  // --- Subprocess launch ---
+
+  /// The shell that runs the configured command line: `cmd` on Windows,
+  /// a login `bash` elsewhere.
+  class shellProgram -> String =>
+    {family, _} := Erlang os type
+    family =:= #win32 ifTrue: ["cmd"] ifFalse: ["/bin/bash"]
+
+  /// Arguments that make `shellProgram` run `command`.
+  class shellArgs: command :: String -> List(String) =>
+    {family, _} := Erlang os type
+    family =:= #win32 ifTrue: [#("/c", command)] ifFalse: [#("-lc", command)]
+
   // --- Subprocess lifecycle ---
   terminate: _reason :: Object -> Nil => self stopProcess
 
@@ -131,14 +144,12 @@ typed Actor subclass: CodexClient
       ]
     nil
 
-  // --- Subprocess launch ---
-
   /// Opens the codex subprocess and sets self.proc.
   launch -> Result(Nil, CodexError) =>
     procResult := [
       Subprocess
-        open: "/bin/bash"
-        args: #("-lc", self.command)
+        open: CodexClient shellProgram
+        args: (CodexClient shellArgs: self.command)
         dir: self.workspacePath
     ]
       on: Error

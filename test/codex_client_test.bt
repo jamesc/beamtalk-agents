@@ -158,13 +158,7 @@ TestCase subclass: CodexClientTest
 
   /// Writes an executable fake `codex` that prints `lines`, then drains stdin.
   fakeCodex: lines :: List(String) in: dir :: String -> String =>
-    File deleteAll: dir
-    File mkdirAll: dir
-    script := dir ++ "/fake_codex.sh"
-    quoted := lines inject: "" into: [:acc :l | acc ++ " '" ++ l ++ "'"]
-    File writeAll: script contents: "#!/bin/sh\nprintf '%s\\n'" ++ quoted ++ "\ncat > /dev/null\n"
-    Erlang file change_mode: script mode: 493
-    script
+    self fakeProcessIn: dir printing: lines
 
   testStreamSkipsNullNonObjectAndMalformedLines =>
     dir := (File absolutePath: "target/bt-test-tmp/codex-stream-a") unwrap
@@ -203,3 +197,54 @@ TestCase subclass: CodexClientTest
     client stop
     File deleteAll: dir
     self assert: response isOk
+
+  // --- Portable fake `claude` / `codex` process ---
+  // An escript runs wherever the BEAM does. On Unix the escript is itself the
+  // executable (`#!/usr/bin/env escript`, mode 755); on Windows a `.cmd`
+  // launcher runs it through `escript`, since a shebang means nothing there.
+  // The fake prints `lines.txt` (if any) to stdout, then appends every stdin
+  // line to `stdin.txt` until stdin closes. Test files load one at a time, so
+  // this helper is repeated in each test class that needs it.
+
+  /// True when the BEAM runs on Windows.
+  isWindows -> Boolean =>
+    {family, _} := Erlang os type
+    family =:= #win32
+
+  /// Writes the fake into `dir` (created fresh). It prints `lines`, one per
+  /// line, then records stdin. Answers the path to execute.
+  fakeProcessIn: dir :: String printing: lines :: List(String) -> String =>
+    File deleteAll: dir
+    File mkdirAll: dir
+    lines isEmpty
+      ifFalse: [
+        File writeAll: dir ++ "/lines.txt" contents: (lines inject: "" into: [:acc :l |
+          acc ++ l ++ "\n"
+        ])
+      ]
+    source := "main(_) ->\n"
+      ++ "    Dir = filename:dirname(escript:script_name()),\n"
+      ++ "    case file:read_file(filename:join(Dir, ""lines.txt"")) of\n"
+      ++ "        \{ok, Data} -> io:put_chars(Data);\n"
+      ++ "        _ -> ok\n"
+      ++ "    end,\n"
+      ++ "    drain(filename:join(Dir, ""stdin.txt"")).\n\n"
+      ++ "drain(Out) ->\n"
+      ++ "    case io:get_line(standard_io, '') of\n"
+      ++ "        eof -> ok;\n"
+      ++ "        \{error, _} -> ok;\n"
+      ++ "        Line ->\n"
+      ++ "            ok = file:write_file(Out, Line, [append]),\n"
+      ++ "            drain(Out)\n"
+      ++ "    end.\n"
+    self isWindows
+      ifTrue: [
+        File writeAll: dir ++ "/fake.es" contents: source
+        File writeAll: dir ++ "/fake.cmd" contents: "@echo off\r\nescript ""%~dp0fake.es"" %*\r\n"
+        dir ++ "/fake.cmd"
+      ]
+      ifFalse: [
+        File writeAll: dir ++ "/fake.es" contents: "#!/usr/bin/env escript\n" ++ source
+        Erlang file change_mode: dir ++ "/fake.es" mode: 493
+        dir ++ "/fake.es"
+      ]

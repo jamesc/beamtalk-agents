@@ -86,13 +86,9 @@ TestCase subclass: ClaudeBackendTest
     // the defaults ("unknown", {}), like a missing key. Under bypassPermissions
     // the allow reply must echo an object `updatedInput`, never null.
     dir := (File absolutePath: "target/bt-test-tmp/claude-null-ask") unwrap
-    // Start clean: a failed earlier run may have left files behind.
-    File deleteAll: dir
-    File mkdirAll: dir
-    script := dir ++ "/fake_claude.sh"
+    // The fake process starts from a clean directory.
+    script := self fakeProcessIn: dir printing: #()
     out := dir ++ "/stdin.txt"
-    File writeAll: script contents: "#!/bin/sh\ncat > " ++ out ++ "\n"
-    Erlang file change_mode: script mode: 493
     backend := ClaudeBackend
       start: dir
       config: #{"command" => script, "permissionMode" => "bypassPermissions"}
@@ -145,17 +141,9 @@ TestCase subclass: ClaudeBackendTest
     // null, number, array, string and malformed lines are skipped (logged at
     // debug, like any non-JSON line); the turn still reaches its result.
     dir := (File absolutePath: "target/bt-test-tmp/claude-stream") unwrap
-    // Start clean: a failed earlier run may have left files behind.
-    File deleteAll: dir
-    File mkdirAll: dir
-    script := dir ++ "/fake_claude.sh"
+    // The fake process starts from a clean directory.
     result := Json generate: #{"type" => "result", "subtype" => nil}
-    File
-      writeAll: script
-      contents: "#!/bin/sh\nprintf '%s\\n' 'null' '[]' '42' '""str""' 'not json' '"
-        ++ result
-        ++ "'\ncat > /dev/null\n"
-    Erlang file change_mode: script mode: 493
+    script := self fakeProcessIn: dir printing: #("null", "[]", "42", """str""", "not json", result)
     backend := ClaudeBackend
       start: dir
       config: #{"command" => script}
@@ -331,3 +319,54 @@ TestCase subclass: ClaudeBackendTest
     self assert: (ClaudeError startupFailed: "init" detail: (ClaudeError responseTimeout: "y")) kind equals: "startup_failed"
     self assert: (ClaudeError permissionDenied: "Bash") kind equals: "permission_denied"
     self assert: (ClaudeError responseTimeout: "z") kind equals: "response_timeout"
+
+  // --- Portable fake `claude` / `codex` process ---
+  // An escript runs wherever the BEAM does. On Unix the escript is itself the
+  // executable (`#!/usr/bin/env escript`, mode 755); on Windows a `.cmd`
+  // launcher runs it through `escript`, since a shebang means nothing there.
+  // The fake prints `lines.txt` (if any) to stdout, then appends every stdin
+  // line to `stdin.txt` until stdin closes. Test files load one at a time, so
+  // this helper is repeated in each test class that needs it.
+
+  /// True when the BEAM runs on Windows.
+  isWindows -> Boolean =>
+    {family, _} := Erlang os type
+    family =:= #win32
+
+  /// Writes the fake into `dir` (created fresh). It prints `lines`, one per
+  /// line, then records stdin. Answers the path to execute.
+  fakeProcessIn: dir :: String printing: lines :: List(String) -> String =>
+    File deleteAll: dir
+    File mkdirAll: dir
+    lines isEmpty
+      ifFalse: [
+        File writeAll: dir ++ "/lines.txt" contents: (lines inject: "" into: [:acc :l |
+          acc ++ l ++ "\n"
+        ])
+      ]
+    source := "main(_) ->\n"
+      ++ "    Dir = filename:dirname(escript:script_name()),\n"
+      ++ "    case file:read_file(filename:join(Dir, ""lines.txt"")) of\n"
+      ++ "        \{ok, Data} -> io:put_chars(Data);\n"
+      ++ "        _ -> ok\n"
+      ++ "    end,\n"
+      ++ "    drain(filename:join(Dir, ""stdin.txt"")).\n\n"
+      ++ "drain(Out) ->\n"
+      ++ "    case io:get_line(standard_io, '') of\n"
+      ++ "        eof -> ok;\n"
+      ++ "        \{error, _} -> ok;\n"
+      ++ "        Line ->\n"
+      ++ "            ok = file:write_file(Out, Line, [append]),\n"
+      ++ "            drain(Out)\n"
+      ++ "    end.\n"
+    self isWindows
+      ifTrue: [
+        File writeAll: dir ++ "/fake.es" contents: source
+        File writeAll: dir ++ "/fake.cmd" contents: "@echo off\r\nescript ""%~dp0fake.es"" %*\r\n"
+        dir ++ "/fake.cmd"
+      ]
+      ifFalse: [
+        File writeAll: dir ++ "/fake.es" contents: "#!/usr/bin/env escript\n" ++ source
+        Erlang file change_mode: dir ++ "/fake.es" mode: 493
+        dir ++ "/fake.es"
+      ]
