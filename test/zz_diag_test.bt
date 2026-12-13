@@ -1,0 +1,23 @@
+TestCase subclass: ZzDiagTest
+  probe: cmd args: args dir: dir =>
+    r := [Subprocess open: cmd args: args dir: dir] on: Error do: [:e | Result error: e message]
+    r match: [
+      Result ok: p -> (p readLine) displayString;
+      Result error: e -> "ERR:" ++ e displayString
+    ]
+
+  testDiag =>
+    dir := (File absolutePath: "target/bt-test-tmp/diag") unwrap
+    File deleteAll: dir
+    File mkdirAll: dir
+    File writeAll: dir ++ "/f.cmd" contents: "@echo off\r\necho hi\r\n"
+    File writeAll: dir ++ "/f.es" contents: "#!/usr/bin/env escript\nmain(_) -> io:format(\"hi~n\").\n"
+    out := "dir=" ++ dir ++ "\n"
+    out := out ++ "cmd: " ++ (self probe: "cmd" args: #("/c", "echo hi") dir: dir) displayString ++ "\n"
+    out := out ++ "f.cmd: " ++ (self probe: dir ++ "/f.cmd" args: #() dir: dir) displayString ++ "\n"
+    out := out ++ "escript: " ++ (self probe: "escript" args: #(dir ++ "/f.es") dir: dir) displayString ++ "\n"
+    out := out ++ "bin/bash: " ++ (self probe: "/bin/bash" args: #("-lc", "echo hi") dir: dir) displayString ++ "\n"
+    out := out ++ "bash: " ++ (self probe: "bash" args: #("-lc", "echo hi") dir: dir) displayString ++ "\n"
+    out := out ++ "sh: " ++ (self probe: "sh" args: #("-c", "echo hi") dir: dir) displayString ++ "\n"
+    out := out ++ "erl: " ++ (self probe: "erl" args: #("-noshell", "-eval", "io:format(\"hi~n\"),halt().") dir: dir) displayString ++ "\n"
+    self fail: out
