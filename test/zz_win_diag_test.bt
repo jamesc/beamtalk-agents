@@ -1,0 +1,122 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// TEMPORARY scratch diagnostic (BT-6150); never merged.
+TestCase subclass: ZzWinDiagTest
+
+  probe: cmd :: String args: args :: List(String) dir: dir :: String -> String =>
+    r := [
+      Subprocess
+        open: cmd
+        args: args
+        dir: dir
+    ] on: Error do: [:e | Result error: e message]
+    r match: [
+      Result ok: p -> "OPEN-OK readLine="
+        ++ ([
+          p readLine
+        ] on: Error do: [:e | "readLine-raised: " ++ e message]) displayString;
+      Result error: e -> "OPEN-ERR: " ++ e displayString
+    ]
+
+  testDiag =>
+    dir := (File absolutePath: "target/bt-test-tmp/windiag") unwrap
+    cmdPath := self fakeProcessIn: dir printing: #("hello")
+    out := "windows="
+      ++ self isWindows displayString
+      ++ " dir="
+      ++ dir
+      ++ " cmdPath="
+      ++ cmdPath
+      ++ "\n"
+    out := out
+      ++ "escript(fake.es): "
+      ++ (self
+        probe: "escript"
+        args: #(dir ++ "/fake.es")
+        dir: dir)
+      ++ "\n"
+    out := out
+      ++ "cmd /c <cmdPath>: "
+      ++ (self
+        probe: "cmd"
+        args: #("/c", cmdPath)
+        dir: dir)
+      ++ "\n"
+    out := out ++ "cmd direct: " ++ (self
+      probe: cmdPath
+      args: #()
+      dir: dir) ++ "\n"
+    out := out
+      ++ "cmd /c echo: "
+      ++ (self
+        probe: "cmd"
+        args: #("/c", "echo hi")
+        dir: dir)
+      ++ "\n"
+    cb := ClaudeBackend
+      start: dir
+      config: #{"command" => cmdPath}
+      onEvent: nil
+    out := out ++ "ClaudeBackend launch: " ++ cb launch displayString ++ "\n"
+    cb stopProcess
+    cb stop
+    cx := CodexClient
+      start: dir
+      config: #{"command" => cmdPath}
+      onEvent: nil
+    out := out ++ "CodexClient launch: " ++ cx launch displayString ++ "\n"
+    cx stopProcess
+    cx stop
+    self fail: out
+
+  // --- Portable fake `claude` / `codex` process ---
+  // An escript runs wherever the BEAM does. On Unix the escript is itself the
+  // executable (`#!/usr/bin/env escript`, mode 755); on Windows a `.cmd`
+  // launcher runs it through `escript`, since a shebang means nothing there.
+  // The fake prints `lines.txt` (if any) to stdout, then appends every stdin
+  // line to `stdin.txt` until stdin closes. Test files load one at a time, so
+  // this helper is repeated in each test class that needs it.
+
+  /// True when the BEAM runs on Windows.
+  isWindows -> Boolean =>
+    {family, _} := Erlang os type
+    family =:= #win32
+
+  /// Writes the fake into `dir` (created fresh). It prints `lines`, one per
+  /// line, then records stdin. Answers the path to execute.
+  fakeProcessIn: dir :: String printing: lines :: List(String) -> String =>
+    File deleteAll: dir
+    File mkdirAll: dir
+    lines isEmpty
+      ifFalse: [
+        File writeAll: dir ++ "/lines.txt" contents: (lines inject: "" into: [:acc :l |
+          acc ++ l ++ "\n"
+        ])
+      ]
+    source := "main(_) ->\n"
+      ++ "    Dir = filename:dirname(escript:script_name()),\n"
+      ++ "    case file:read_file(filename:join(Dir, ""lines.txt"")) of\n"
+      ++ "        \{ok, Data} -> io:put_chars(Data);\n"
+      ++ "        _ -> ok\n"
+      ++ "    end,\n"
+      ++ "    drain(filename:join(Dir, ""stdin.txt"")).\n\n"
+      ++ "drain(Out) ->\n"
+      ++ "    case io:get_line(standard_io, '') of\n"
+      ++ "        eof -> ok;\n"
+      ++ "        \{error, _} -> ok;\n"
+      ++ "        Line ->\n"
+      ++ "            ok = file:write_file(Out, Line, [append]),\n"
+      ++ "            drain(Out)\n"
+      ++ "    end.\n"
+    self isWindows
+      ifTrue: [
+        File writeAll: dir ++ "/fake.es" contents: source
+        File writeAll: dir ++ "/fake.cmd" contents: "@echo off\r\nescript ""%~dp0fake.es"" %*\r\n"
+        dir ++ "/fake.cmd"
+      ]
+      ifFalse: [
+        File writeAll: dir ++ "/fake.es" contents: "#!/usr/bin/env escript\n" ++ source
+        Erlang file change_mode: dir ++ "/fake.es" mode: 493
+        dir ++ "/fake.es"
+      ]
