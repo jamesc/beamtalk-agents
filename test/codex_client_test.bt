@@ -202,6 +202,8 @@ TestCase subclass: CodexClientTest
   // An escript runs wherever the BEAM does. On Unix the escript is itself the
   // executable (`#!/usr/bin/env escript`, mode 755); on Windows a `.cmd`
   // launcher runs it through `escript`, since a shebang means nothing there.
+  // escript always skips a file's first line, so `fake.es` keeps its shebang
+  // line on Windows too.
   // The fake prints `lines.txt` (if any) to stdout, then appends every stdin
   // line to `stdin.txt` until stdin closes. Test files load one at a time, so
   // this helper is repeated in each test class that needs it.
@@ -239,7 +241,7 @@ TestCase subclass: CodexClientTest
       ++ "    end.\n"
     self isWindows
       ifTrue: [
-        File writeAll: dir ++ "/fake.es" contents: source
+        File writeAll: dir ++ "/fake.es" contents: "#!/usr/bin/env escript\n" ++ source
         File writeAll: dir ++ "/fake.cmd" contents: "@echo off\r\nescript ""%~dp0fake.es"" %*\r\n"
         dir ++ "/fake.cmd"
       ]
