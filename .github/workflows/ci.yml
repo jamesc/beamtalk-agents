@@ -10,7 +10,7 @@ on:
     branches: [main]
 
 jobs:
-  ci:
+  test:
     name: ci (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -54,3 +54,16 @@ jobs:
 
       - name: Test
         run: just test
+
+  # Branch protection requires a check named exactly `ci`. The matrix legs
+  # report as `ci (<os>)`, so this job gates on all of them under that name.
+  ci:
+    name: ci
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every matrix leg to pass
+        run: |
+          echo "test: ${{ needs.test.result }}"
+          [ "${{ needs.test.result }}" = "success" ]
