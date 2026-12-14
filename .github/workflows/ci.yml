@@ -10,8 +10,16 @@ on:
     branches: [main]
 
 jobs:
-  ci:
-    runs-on: ubuntu-latest
+  test:
+    name: ci (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
 
@@ -22,7 +30,13 @@ jobs:
 
       - name: Install Beamtalk
         run: |
-          curl -fsSL https://beamtalk.dev/install.sh | sudo sh -s -- --nightly --prefix /usr/local
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            curl -fsSL https://beamtalk.dev/install.sh | sh -s -- --nightly
+            cygpath -w "$HOME/.beamtalk/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.beamtalk/bin:$PATH"
+          else
+            curl -fsSL https://beamtalk.dev/install.sh | sudo sh -s -- --nightly --prefix /usr/local
+          fi
           beamtalk --version
 
       - name: Install just
@@ -40,3 +54,16 @@ jobs:
 
       - name: Test
         run: just test
+
+  # Branch protection requires a check named exactly `ci`. The matrix legs
+  # report as `ci (<os>)`, so this job gates on all of them under that name.
+  ci:
+    name: ci
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every matrix leg to pass
+        run: |
+          echo "test: ${{ needs.test.result }}"
+          [ "${{ needs.test.result }}" = "success" ]
