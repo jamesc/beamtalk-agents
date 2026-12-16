@@ -149,7 +149,6 @@ TestCase subclass: ClaudeBackendIntegrationTest
   pollStreamStep: backend deadline: deadline =>
     result := backend streamStep
     result isNil ifFalse: [^result]
-    (DateTime now asTimestamp * 1000) < deadline ifTrue: [
-      ^self pollStreamStep: backend deadline: deadline
-    ]
+    (DateTime now asTimestamp * 1000) < deadline
+      ifTrue: [^self pollStreamStep: backend deadline: deadline]
     nil

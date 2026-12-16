@@ -47,8 +47,8 @@ typed Actor subclass: ClaudeBackend
 
   /// Spawns a new ClaudeBackend actor bound to the given workspace directory.
   class start: workspacePath :: String
-    config: config :: Dictionary
-    onEvent: callback :: Block(Dictionary, Object) | Nil -> ClaudeBackend =>
+      config: config :: Dictionary
+      onEvent: callback :: Block(Dictionary, Object) | Nil -> ClaudeBackend =>
     settings := self settingsFrom: config
     self
       spawnWith: (settings |> at: #workspacePath put: workspacePath |> at: #onEvent put: callback)
@@ -101,10 +101,10 @@ typed Actor subclass: ClaudeBackend
   /// and anything left is denied (safe default — denials feed back to
   /// the model as tool errors, so the turn continues).
   class decidePermission: toolName :: String
-    input: _input :: Dictionary
-    mode: mode :: String
-    allowed: allowed :: List(String)
-    disallowed: disallowed :: List(String) -> Symbol =>
+      input: _input :: Dictionary
+      mode: mode :: String
+      allowed: allowed :: List(String)
+      disallowed: disallowed :: List(String) -> Symbol =>
     (disallowed includes: toolName) ifTrue: [^#deny]
     mode =:= "bypassPermissions" ifTrue: [^#allow]
     (allowed includes: toolName) ifTrue: [^#allow]
@@ -275,7 +275,8 @@ typed Actor subclass: ClaudeBackend
   /// Session handle until init arrives: the resume id when resuming
   /// (it IS the session handle), else "" — the real id is recorded
   /// when `streamStep` sees the post-prompt init.
-  bootThreadId -> String => self.resumeSessionId isNil ifTrue: [""] ifFalse: [self.resumeSessionId]
+  bootThreadId -> String =>
+    self.resumeSessionId isNil ifTrue: [""] ifFalse: [self.resumeSessionId]
 
   // --- Turn management ---
 
@@ -284,8 +285,8 @@ typed Actor subclass: ClaudeBackend
   /// `title` is advisory (the wire has no per-turn titles) and is only
   /// logged. Answers the session id for the runner's session slot.
   startTurn: _sessionId :: String
-    prompt: prompt :: String
-    title: title :: String -> Result(Dictionary, AgentError) =>
+      prompt: prompt :: String
+      title: title :: String -> Result(Dictionary, AgentError) =>
     Logger info: "claude turn starting" metadata: #{"title" => title}
     self sendJson: #{"type" => "user", "message" => #{"role" => "user", "content" => prompt}}
     Result ok: #{"sessionId" => self.sessionId}
@@ -369,7 +370,7 @@ typed Actor subclass: ClaudeBackend
   /// continues streaming (nil) — except AskUserQuestion, which needs a
   /// human: deny it and end the turn like CodexClient does.
   handlePermissionAsk: request :: Dictionary
-    requestId: requestId :: String -> Result(Dictionary, AgentError) | Nil =>
+      requestId: requestId :: String -> Result(Dictionary, AgentError) | Nil =>
     // `tool_name` / `input` may be missing or null; either takes the default.
     #{?"tool_name" => rawName, ?"input" => rawInput} := request
     toolName := rawName match: [
@@ -382,10 +383,10 @@ typed Actor subclass: ClaudeBackend
     ]
     toolName =:= "AskUserQuestion" ifTrue: [
       Logger warn: "claude requires user input, failing turn"
-      self
-        sendJson: (ClaudeBackend
-          denyResponse: requestId
-          message: "No user available to answer questions.")
+      self sendJson: (ClaudeBackend
+        denyResponse: requestId
+        message: "No user available to answer questions."
+      )
       self emitEvent: request
       ^Result error: (ClaudeError turnInputRequired: request)
     ]

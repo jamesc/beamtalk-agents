@@ -21,14 +21,14 @@ typed Actor subclass: CodexClient
 
   /// Spawns a new CodexClient actor bound to the given workspace directory.
   class start: workspacePath :: String
-    config: config :: Dictionary
-    onEvent: callback :: Block(Dictionary, Object) | Nil -> CodexClient =>
+      config: config :: Dictionary
+      onEvent: callback :: Block(Dictionary, Object) | Nil -> CodexClient =>
     settings := self settingsFrom: config
-    self
-      spawnWith: (settings
-        |> at: #workspacePath put: workspacePath
-        |> at: #onEvent put: callback
-        |> at: #nextId put: 1)
+    self spawnWith: (settings
+      |> at: #workspacePath put: workspacePath
+      |> at: #onEvent put: callback
+      |> at: #nextId put: 1
+    )
 
   /// The actor settings `config` asks for. A key that is missing or `null`
   /// (a config read from JSON) takes its default.
@@ -108,7 +108,8 @@ typed Actor subclass: CodexClient
       _ -> (camel match: [
         c :: Dictionary -> c;
         _ -> nil
-      ])
+      ]
+      )
     ]
 
   /// The `params` object of a message; missing or null reads as `{}`.
@@ -188,12 +189,12 @@ typed Actor subclass: CodexClient
 
   // --- Response reading (no state mutation, self-recursion is safe) ---
   readResponse: expectedId :: Integer
-    timeout: timeoutMs :: Integer -> Result(Dictionary, CodexError) =>
+      timeout: timeoutMs :: Integer -> Result(Dictionary, CodexError) =>
     deadline := (DateTime now asTimestamp * 1000) + timeoutMs
     self readUntilResponse: expectedId deadline: deadline
 
   readUntilResponse: expectedId :: Integer
-    deadline: deadline :: Integer -> Result(Dictionary, CodexError) =>
+      deadline: deadline :: Integer -> Result(Dictionary, CodexError) =>
     remaining := deadline - (DateTime now asTimestamp * 1000)
     remaining <= 0 ifTrue: [
       Logger warn: "codex response timeout" metadata: #{"id" => expectedId displayString}
@@ -280,8 +281,8 @@ typed Actor subclass: CodexClient
 
   /// Sends a turn/start request with the given prompt and waits for acknowledgement.
   startTurn: threadId :: String
-    prompt: prompt :: String
-    title: title :: String -> Result(Dictionary, AgentError) =>
+      prompt: prompt :: String
+      title: title :: String -> Result(Dictionary, AgentError) =>
     Logger
       info: "codex turn starting"
       metadata: #{"title" => title, "prompt_length" => prompt length displayString}
@@ -383,11 +384,10 @@ typed Actor subclass: CodexClient
   /// Unsupported tool call: answer it and continue streaming (nil).
   rejectToolCall: msg :: Dictionary -> Nil =>
     Logger warn: "codex unsupported tool call" metadata: #{"method" => "item/tool/call"}
-    self
-      sendJson: #{
-        "id" => (msg at: "id" ifAbsent: [nil]),
-        "result" => #{"success" => false, "error" => "unsupported_tool_call"}
-      }
+    self sendJson: #{
+      "id" => (msg at: "id" ifAbsent: [nil]),
+      "result" => #{"success" => false, "error" => "unsupported_tool_call"}
+    }
     self emitEvent: msg
     nil
 
