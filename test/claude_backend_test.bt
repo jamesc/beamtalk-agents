@@ -31,7 +31,9 @@ TestCase subclass: ClaudeBackendTest
     // A missing or null `request` reads as {}, so a request with no id is
     // dropped (nil) rather than raising before any reply.
     backend := ClaudeBackend start: "/tmp" config: #{} onEvent: nil
-    self assert: (backend handleControl: #{"type" => "control_request"}) equals: nil
+    self
+      assert: (backend handleControl: #{"type" => "control_request"})
+      equals: nil
     self
       assert: (backend handleControl: #{"type" => "control_request", "request" => nil})
       equals: nil
@@ -133,15 +135,8 @@ TestCase subclass: ClaudeBackendTest
     self
       assert: args
       equals: #(
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--permission-prompt-tool",
-        "stdio",
-        "--permission-mode",
-        "acceptEdits"
+        "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+        "--permission-prompt-tool", "stdio", "--permission-mode", "acceptEdits"
       )
 
   testLaunchArgsResumeAndTools =>
@@ -262,10 +257,9 @@ TestCase subclass: ClaudeBackendTest
     self assert: (usage at: "total") equals: 4
 
   testExtractUsageNullCountersCountAsZero =>
-    usage := ClaudeBackend
-      extractUsage: #{
-        "usage" => #{"input_tokens" => nil, "output_tokens" => 2, "total_tokens" => nil}
-      }
+    usage := ClaudeBackend extractUsage: #{
+      "usage" => #{"input_tokens" => nil, "output_tokens" => 2, "total_tokens" => nil}
+    }
     self assert: (usage at: "input") equals: 0
     self assert: (usage at: "output") equals: 2
     self assert: (usage at: "total") equals: 2
@@ -276,17 +270,33 @@ TestCase subclass: ClaudeBackendTest
 
   // --- Errors ---
   testErrorKinds =>
-    self assert: (ClaudeError notFound: "x") kind equals: "not_found"
-    self assert: (ClaudeError turnFailed: #{}) kind equals: "turn_failed"
-    self assert: (ClaudeError turnCancelled: #{}) kind equals: "turn_cancelled"
-    self assert: (ClaudeError turnTimeout) kind equals: "turn_timeout"
-    self assert: (ClaudeError turnInputRequired: #{}) kind equals: "turn_input_required"
-    self assert: (ClaudeError portExit: 1) kind equals: "port_exit"
+    self
+      assert: (ClaudeError notFound: "x") kind
+      equals: "not_found"
+    self
+      assert: (ClaudeError turnFailed: #{}) kind
+      equals: "turn_failed"
+    self
+      assert: (ClaudeError turnCancelled: #{}) kind
+      equals: "turn_cancelled"
+    self
+      assert: (ClaudeError turnTimeout) kind
+      equals: "turn_timeout"
+    self
+      assert: (ClaudeError turnInputRequired: #{}) kind
+      equals: "turn_input_required"
+    self
+      assert: (ClaudeError portExit: 1) kind
+      equals: "port_exit"
     self
       assert: (ClaudeError startupFailed: "init" detail: (ClaudeError responseTimeout: "y")) kind
       equals: "startup_failed"
-    self assert: (ClaudeError permissionDenied: "Bash") kind equals: "permission_denied"
-    self assert: (ClaudeError responseTimeout: "z") kind equals: "response_timeout"
+    self
+      assert: (ClaudeError permissionDenied: "Bash") kind
+      equals: "permission_denied"
+    self
+      assert: (ClaudeError responseTimeout: "z") kind
+      equals: "response_timeout"
 
   // --- Portable fake `claude` / `codex` process ---
   // An escript runs wherever the BEAM does. On Unix the escript is itself the
@@ -313,20 +323,13 @@ TestCase subclass: ClaudeBackendTest
         writeAll: dir ++ "/lines.txt"
         contents: (lines inject: "" into: [:acc :l | acc ++ l ++ "\n"])
     ]
-    source := "main(_) ->\n"
-      ++ "    Dir = filename:dirname(escript:script_name()),\n"
+    source := "main(_) ->\n" ++ "    Dir = filename:dirname(escript:script_name()),\n"
       ++ "    case file:read_file(filename:join(Dir, ""lines.txt"")) of\n"
-      ++ "        \{ok, Data} -> io:put_chars(Data);\n"
-      ++ "        _ -> ok\n"
-      ++ "    end,\n"
-      ++ "    drain(filename:join(Dir, ""stdin.txt"")).\n\n"
-      ++ "drain(Out) ->\n"
-      ++ "    case io:get_line(standard_io, '') of\n"
-      ++ "        eof -> ok;\n"
-      ++ "        \{error, _} -> ok;\n"
-      ++ "        Line ->\n"
-      ++ "            ok = file:write_file(Out, Line, [append]),\n"
-      ++ "            drain(Out)\n"
+      ++ "        \{ok, Data} -> io:put_chars(Data);\n" ++ "        _ -> ok\n" ++ "    end,\n"
+      ++ "    drain(filename:join(Dir, ""stdin.txt"")).\n\n" ++ "drain(Out) ->\n"
+      ++ "    case io:get_line(standard_io, '') of\n" ++ "        eof -> ok;\n"
+      ++ "        \{error, _} -> ok;\n" ++ "        Line ->\n"
+      ++ "            ok = file:write_file(Out, Line, [append]),\n" ++ "            drain(Out)\n"
       ++ "    end.\n"
     self isWindows
       ifTrue: [
