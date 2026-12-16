@@ -37,11 +37,7 @@ TestCase subclass: ClaudeBackendIntegrationTest
     self.hasClaude ifFalse: [^self skip: "claude not installed"]
     backend := ClaudeBackend
       start: self.tmpDir
-      config: #{
-        "command" => "claude",
-        "permissionMode" => "dontAsk",
-        "readTimeoutMs" => 30000
-      }
+      config: #{"command" => "claude", "permissionMode" => "dontAsk", "readTimeoutMs" => 30000}
       onEvent: nil
     patient := self patient: backend
     sessionResult := [patient startSession]
@@ -50,11 +46,10 @@ TestCase subclass: ClaudeBackendIntegrationTest
         self stopPatient: patient backend: backend
         ^self skip: "claude session raised: " ++ e displayString
       ]
-    sessionResult isError
-      ifTrue: [
-        self stopPatient: patient backend: backend
-        ^self skip: "claude session error"
-      ]
+    sessionResult isError ifTrue: [
+      self stopPatient: patient backend: backend
+      ^self skip: "claude session error"
+    ]
     data := self assertOk: sessionResult
     // Fresh session: no init yet (it arrives after the first user
     // message), so the handle is "" — but it must be present.
@@ -66,11 +61,7 @@ TestCase subclass: ClaudeBackendIntegrationTest
     self hasApiKey ifFalse: [^self skip: "ANTHROPIC_API_KEY not set"]
     backend := ClaudeBackend
       start: self.tmpDir
-      config: #{
-        "command" => "claude",
-        "permissionMode" => "dontAsk",
-        "readTimeoutMs" => 30000
-      }
+      config: #{"command" => "claude", "permissionMode" => "dontAsk", "readTimeoutMs" => 30000}
       onEvent: nil
     patient := self patient: backend
     sessionResult := [patient startSession]
@@ -79,30 +70,25 @@ TestCase subclass: ClaudeBackendIntegrationTest
         self stopPatient: patient backend: backend
         ^self skip: "claude session raised: " ++ e displayString
       ]
-    sessionResult isError
-      ifTrue: [
-        self stopPatient: patient backend: backend
-        ^self skip: "claude session error"
-      ]
-    sessionId := (self assertOk: sessionResult) at: "threadId"
-    turnResult := [
-      backend
-        startTurn: sessionId
-        prompt: "Reply with exactly: hello"
-        title: "test"
+    sessionResult isError ifTrue: [
+      self stopPatient: patient backend: backend
+      ^self skip: "claude session error"
     ]
+    sessionId := (self assertOk: sessionResult) at: "threadId"
+    turnResult := [backend startTurn: sessionId prompt: "Reply with exactly: hello" title: "test"]
       on: Error
       do: [:e |
         self stopPatient: patient backend: backend
         ^self skip: "claude turn raised: " ++ e displayString
       ]
-    turnResult isError
-      ifTrue: [
-        self stopPatient: patient backend: backend
-        ^self skip: "claude turn error"
-      ]
+    turnResult isError ifTrue: [
+      self stopPatient: patient backend: backend
+      ^self skip: "claude turn error"
+    ]
     // Stream step-by-step until the result message ends the turn
-    streamResult := self pollStreamStep: backend deadline: (DateTime now asTimestamp * 1000) + 120000
+    streamResult := self
+      pollStreamStep: backend
+      deadline: (DateTime now asTimestamp * 1000) + 120000
     self assertOk: streamResult
     self stopPatient: patient backend: backend
 
@@ -111,11 +97,7 @@ TestCase subclass: ClaudeBackendIntegrationTest
     self hasApiKey ifFalse: [^self skip: "ANTHROPIC_API_KEY not set"]
     first := ClaudeBackend
       start: self.tmpDir
-      config: #{
-        "command" => "claude",
-        "permissionMode" => "dontAsk",
-        "readTimeoutMs" => 30000
-      }
+      config: #{"command" => "claude", "permissionMode" => "dontAsk", "readTimeoutMs" => 30000}
       onEvent: nil
     firstPatient := self patient: first
     sessionResult := [firstPatient startSession]
@@ -124,11 +106,10 @@ TestCase subclass: ClaudeBackendIntegrationTest
         self stopPatient: firstPatient backend: first
         ^self skip: "claude session raised: " ++ e displayString
       ]
-    sessionResult isError
-      ifTrue: [
-        self stopPatient: firstPatient backend: first
-        ^self skip: "claude session error"
-      ]
+    sessionResult isError ifTrue: [
+      self stopPatient: firstPatient backend: first
+      ^self skip: "claude session error"
+    ]
     sessionId := (self assertOk: sessionResult) at: "threadId"
     self stopPatient: firstPatient backend: first
     second := ClaudeBackend
@@ -147,11 +128,10 @@ TestCase subclass: ClaudeBackendIntegrationTest
         self stopPatient: secondPatient backend: second
         ^self skip: "claude resume raised: " ++ e displayString
       ]
-    resumed isError
-      ifTrue: [
-        self stopPatient: secondPatient backend: second
-        ^self skip: "claude resume error"
-      ]
+    resumed isError ifTrue: [
+      self stopPatient: secondPatient backend: second
+      ^self skip: "claude resume error"
+    ]
     self assert: ((self assertOk: resumed) at: "threadId") equals: sessionId
     self stopPatient: secondPatient backend: second
 

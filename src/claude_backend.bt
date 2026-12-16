@@ -46,12 +46,12 @@ typed Actor subclass: ClaudeBackend
   state: resumeSessionId :: String | Nil = nil
 
   /// Spawns a new ClaudeBackend actor bound to the given workspace directory.
-  class start: workspacePath :: String config: config :: Dictionary onEvent: callback :: Block(Dictionary, Object) | Nil -> ClaudeBackend =>
+  class start: workspacePath :: String
+    config: config :: Dictionary
+    onEvent: callback :: Block(Dictionary, Object) | Nil -> ClaudeBackend =>
     settings := self settingsFrom: config
     self
-      spawnWith: (settings
-        |> at: #workspacePath put: workspacePath
-        |> at: #onEvent put: callback)
+      spawnWith: (settings |> at: #workspacePath put: workspacePath |> at: #onEvent put: callback)
 
   /// The actor settings `config` asks for. A key that is missing or `null`
   /// (a config read from JSON) takes its default.
@@ -78,17 +78,21 @@ typed Actor subclass: ClaudeBackend
   /// The CLI argv for a session (pure: no process started). The resume
   /// flag is included only when a session id is given.
   class launchArgs: config :: Dictionary resumeSessionId: sid :: String | Nil -> List(String) =>
-    args := #("--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-prompt-tool", "stdio", "--permission-mode", (config at: "permissionMode" ifAbsent: [
-      "acceptEdits"
-    ]))
+    args := #(
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--permission-prompt-tool",
+      "stdio",
+      "--permission-mode",
+      (config at: "permissionMode" ifAbsent: ["acceptEdits"])
+    )
     allowed :: List(String) := config at: "allowedTools" ifAbsent: [#()]
-    allowed isEmpty ifFalse: [
-      args := args ++ #("--allowedTools", (allowed join: ","))
-    ]
+    allowed isEmpty ifFalse: [args := args ++ #("--allowedTools", (allowed join: ","))]
     disallowed :: List(String) := config at: "disallowedTools" ifAbsent: [#()]
-    disallowed isEmpty ifFalse: [
-      args := args ++ #("--disallowedTools", (disallowed join: ","))
-    ]
+    disallowed isEmpty ifFalse: [args := args ++ #("--disallowedTools", (disallowed join: ","))]
     sid isNil ifFalse: [args := args ++ #("--resume", sid)]
     args
 
@@ -96,7 +100,11 @@ typed Actor subclass: ClaudeBackend
   /// allow-list beats the mode, `bypassPermissions` allows the rest,
   /// and anything left is denied (safe default — denials feed back to
   /// the model as tool errors, so the turn continues).
-  class decidePermission: toolName :: String input: _input :: Dictionary mode: mode :: String allowed: allowed :: List(String) disallowed: disallowed :: List(String) -> Symbol =>
+  class decidePermission: toolName :: String
+    input: _input :: Dictionary
+    mode: mode :: String
+    allowed: allowed :: List(String)
+    disallowed: disallowed :: List(String) -> Symbol =>
     (disallowed includes: toolName) ifTrue: [^#deny]
     mode =:= "bypassPermissions" ifTrue: [^#allow]
     (allowed includes: toolName) ifTrue: [^#allow]
@@ -129,11 +137,7 @@ typed Actor subclass: ClaudeBackend
   class errorResponse: requestId :: String message: message :: String -> Dictionary =>
     #{
       "type" => "control_response",
-      "response" => #{
-        "subtype" => "error",
-        "request_id" => requestId,
-        "error" => message
-      }
+      "response" => #{"subtype" => "error", "request_id" => requestId, "error" => message}
     }
 
   // --- Usage extraction ---
@@ -143,13 +147,12 @@ typed Actor subclass: ClaudeBackend
   /// `{"input_tokens", "output_tokens"}`; `total` is their sum.
   class extractUsage: msg :: Dictionary -> Dictionary | Nil =>
     direct := msg at: "usage" ifAbsent: [nil]
-    usage := direct
-      ifNil: [
-        (msg at: "message" ifAbsent: [nil]) match: [
-          d :: Dictionary -> (d at: "usage" ifAbsent: [nil]);
-          _ -> nil
-        ]
+    usage := direct ifNil: [
+      (msg at: "message" ifAbsent: [nil]) match: [
+        d :: Dictionary -> (d at: "usage" ifAbsent: [nil]);
+        _ -> nil
       ]
+    ]
     usage match: [
       u :: Dictionary -> (self usageCounters: u);
       _ -> nil
@@ -159,18 +162,10 @@ typed Actor subclass: ClaudeBackend
   class usageCounters: usage :: Dictionary -> Dictionary =>
     // A counter may be missing or null; both count as zero, and a missing
     // or null total is the sum.
-    #{
-      ?"input_tokens" => rawInput,
-      ?"output_tokens" => rawOutput,
-      ?"total_tokens" => total
-    } := usage
+    #{?"input_tokens" => rawInput, ?"output_tokens" => rawOutput, ?"total_tokens" => total} := usage
     input := rawInput ifNil: [0]
     output := rawOutput ifNil: [0]
-    #{
-      "input" => input,
-      "output" => output,
-      "total" => (total ifNil: [input + output])
-    }
+    #{"input" => input, "output" => output, "total" => (total ifNil: [input + output])}
 
   /// Opens the `claude` subprocess and sets self.proc.
   launch -> Result(Nil, ClaudeError) =>
@@ -181,24 +176,16 @@ typed Actor subclass: ClaudeBackend
         "disallowedTools" => self.disallowedTools
       }
       resumeSessionId: self.resumeSessionId
-    procResult := [
-      Subprocess
-        open: self.command
-        args: args
-        dir: self.workspacePath
-    ]
+    procResult := [Subprocess open: self.command args: args dir: self.workspacePath]
       on: Error
       do: [:e |
         Logger error: "claude launch failed" metadata: #{"error" => e message}
         ^Result error: (ClaudeError notFound: e message)
       ]
-    procResult isError
-      ifTrue: [
-        Logger error: "claude launch error" metadata: #{
-          "error" => procResult error displayString
-        }
-        ^Result error: (ClaudeError notFound: procResult error displayString)
-      ]
+    procResult isError ifTrue: [
+      Logger error: "claude launch error" metadata: #{"error" => procResult error displayString}
+      ^Result error: (ClaudeError notFound: procResult error displayString)
+    ]
     self.proc := procResult unwrap
     Logger info: "claude process launched"
     Result ok: nil
@@ -216,17 +203,12 @@ typed Actor subclass: ClaudeBackend
   /// answers a portExit error (callers surface it directly).
   readEvent: timeoutMs :: Integer -> Result(Dictionary, ClaudeError) | Nil =>
     line := self.proc readLine: timeoutMs
-    line isNil
-      ifTrue: [
-        exitCode := self.proc exitCode
-        exitCode isNil ifTrue: [
-          ^nil
-        ] ifFalse: [^Result error: (ClaudeError portExit: exitCode)]
-      ]
+    line isNil ifTrue: [
+      exitCode := self.proc exitCode
+      exitCode isNil ifTrue: [^nil] ifFalse: [^Result error: (ClaudeError portExit: exitCode)]
+    ]
     Logger debug: "claude << " ++ line asStringUnchecked
-    parsed := [
-      Json parse: line asStringUnchecked
-    ] on: Error do: [:e | Result error: e message]
+    parsed := [Json parse: line asStringUnchecked] on: Error do: [:e | Result error: e message]
     parsed
       ifOk: [:value |
         value match: [
@@ -246,10 +228,9 @@ typed Actor subclass: ClaudeBackend
   /// (and emitted) when `streamStep` sees init. With
   /// `resumeSessionId` configured, that id is answered directly.
   startSession -> Result(Dictionary, AgentError) =>
-    Logger info: "claude session starting" metadata: #{
-      "workspace" => self.workspacePath,
-      "command" => self.command
-    }
+    Logger
+      info: "claude session starting"
+      metadata: #{"workspace" => self.workspacePath, "command" => self.command}
     launchResult := self launch
     launchResult isError ifTrue: [^launchResult]
     deadline := (DateTime now asTimestamp * 1000) + self.readTimeoutMs
@@ -257,51 +238,44 @@ typed Actor subclass: ClaudeBackend
 
   awaitFirstEvent: deadline :: Integer -> Result(Dictionary, ClaudeError) =>
     remaining := deadline - (DateTime now asTimestamp * 1000)
-    remaining <= 0
-      ifTrue: [
-        Logger warn: "claude boot timeout"
-        self stopProcess
-        ^Result error: (ClaudeError startupFailed: "boot" detail: (ClaudeError responseTimeout: "boot"))
-      ]
+    remaining <= 0 ifTrue: [
+      Logger warn: "claude boot timeout"
+      self stopProcess
+      ^Result
+        error: (ClaudeError startupFailed: "boot" detail: (ClaudeError responseTimeout: "boot"))
+    ]
     readTimeout := remaining > 1000 ifTrue: [1000] ifFalse: [remaining]
     event := self readEvent: readTimeout
     event isNil ifTrue: [^self awaitFirstEvent: deadline]
-    event isError
-      ifTrue: [
-        self stopProcess
-        ^Result error: (ClaudeError startupFailed: "boot" detail: event error)
-      ]
+    event isError ifTrue: [
+      self stopProcess
+      ^Result error: (ClaudeError startupFailed: "boot" detail: event error)
+    ]
     msg := event unwrap
-    ((msg at: "type" ifAbsent: [nil]) =:= "control_request")
-      ifTrue: [
-        // A prompt before any turn is unexpected, but the protocol
-        // demands an answer to every control request or the turn
-        // stalls.
-        self handleControl: msg
-        ^self awaitFirstEvent: deadline
+    ((msg at: "type" ifAbsent: [nil]) =:= "control_request") ifTrue: [
+      // A prompt before any turn is unexpected, but the protocol
+      // demands an answer to every control request or the turn
+      // stalls.
+      self handleControl: msg
+      ^self awaitFirstEvent: deadline
+    ]
+    ((msg at: "type" ifAbsent: [nil]) =:= "system") ifTrue: [
+      ((msg at: "subtype" ifAbsent: [nil]) =:= "init") ifTrue: [
+        // A future CLI may emit init on boot — take the real id.
+        sid := msg at: "session_id" ifAbsent: [nil]
+        self.sessionId := sid
+        Logger info: "claude session ready" metadata: #{"sessionId" => sid displayString}
+        self emitEvent: msg
+        ^Result ok: #{"threadId" => sid}
       ]
-    ((msg at: "type" ifAbsent: [nil]) =:= "system")
-      ifTrue: [
-        ((msg at: "subtype" ifAbsent: [nil]) =:= "init")
-          ifTrue: [
-            // A future CLI may emit init on boot — take the real id.
-            sid := msg at: "session_id" ifAbsent: [nil]
-            self.sessionId := sid
-            Logger info: "claude session ready" metadata: #{
-              "sessionId" => sid displayString
-            }
-            self emitEvent: msg
-            ^Result ok: #{"threadId" => sid}
-          ]
-      ]
+    ]
     self emitEvent: msg
     Result ok: #{"threadId" => self bootThreadId}
 
   /// Session handle until init arrives: the resume id when resuming
   /// (it IS the session handle), else "" — the real id is recorded
   /// when `streamStep` sees the post-prompt init.
-  bootThreadId -> String =>
-    self.resumeSessionId isNil ifTrue: [""] ifFalse: [self.resumeSessionId]
+  bootThreadId -> String => self.resumeSessionId isNil ifTrue: [""] ifFalse: [self.resumeSessionId]
 
   // --- Turn management ---
 
@@ -309,12 +283,11 @@ typed Actor subclass: ClaudeBackend
   /// caller pumps `streamStep` until the `result` message ends it.
   /// `title` is advisory (the wire has no per-turn titles) and is only
   /// logged. Answers the session id for the runner's session slot.
-  startTurn: _sessionId :: String prompt: prompt :: String title: title :: String -> Result(Dictionary, AgentError) =>
+  startTurn: _sessionId :: String
+    prompt: prompt :: String
+    title: title :: String -> Result(Dictionary, AgentError) =>
     Logger info: "claude turn starting" metadata: #{"title" => title}
-    self sendJson: #{
-      "type" => "user",
-      "message" => #{"role" => "user", "content" => prompt}
-    }
+    self sendJson: #{"type" => "user", "message" => #{"role" => "user", "content" => prompt}}
     Result ok: #{"sessionId" => self.sessionId}
 
   /// Reads and processes the next stream event. Returns nil if no
@@ -332,14 +305,11 @@ typed Actor subclass: ClaudeBackend
     type =:= "result" ifTrue: [^self handleResult: msg]
     // init arrives after the first user message (see startSession):
     // record the real session id, keep streaming.
-    ((type =:= "system") and: [(msg at: "subtype" ifAbsent: [nil]) =:= "init"])
-      ifTrue: [
-        sid := msg at: "session_id" ifAbsent: [nil]
-        sid isNil ifFalse: [self.sessionId := sid]
-        Logger info: "claude session ready" metadata: #{
-          "sessionId" => sid displayString
-        }
-      ]
+    ((type =:= "system") and: [(msg at: "subtype" ifAbsent: [nil]) =:= "init"]) ifTrue: [
+      sid := msg at: "session_id" ifAbsent: [nil]
+      sid isNil ifFalse: [self.sessionId := sid]
+      Logger info: "claude session ready" metadata: #{"sessionId" => sid displayString}
+    ]
     // system/assistant/user/stream_event and anything else:
     // observable, never terminal.
     self emitEvent: msg
@@ -362,9 +332,7 @@ typed Actor subclass: ClaudeBackend
 
   /// Error result for a non-success `result` message.
   turnFailed: msg :: Dictionary subtype: subtype :: Object -> Result(Dictionary, AgentError) =>
-    Logger error: "claude turn failed" metadata: #{
-      "subtype" => subtype displayString
-    }
+    Logger error: "claude turn failed" metadata: #{"subtype" => subtype displayString}
     Result error: (ClaudeError turnFailed: msg)
 
   // --- Control channel (permission prompts) ---
@@ -380,13 +348,12 @@ typed Actor subclass: ClaudeBackend
       _ -> #{}
     ]
     #{?"subtype" => subtype} := request
-    requestId isNil
-      ifTrue: [
-        Logger warn: "claude control request without id, dropping" metadata: #{
-          "subtype" => subtype displayString
-        }
-        ^nil
-      ]
+    requestId isNil ifTrue: [
+      Logger
+        warn: "claude control request without id, dropping"
+        metadata: #{"subtype" => subtype displayString}
+      ^nil
+    ]
     subtype match: [
       "can_use_tool" -> (self handlePermissionAsk: request requestId: requestId);
       _ -> (self rejectControl: requestId subtype: subtype)
@@ -394,16 +361,15 @@ typed Actor subclass: ClaudeBackend
 
   /// Answers an unknown control subtype with an error response.
   rejectControl: requestId :: String subtype: subtype :: Object -> Nil =>
-    Logger warn: "claude unknown control request" metadata: #{
-      "subtype" => subtype displayString
-    }
+    Logger warn: "claude unknown control request" metadata: #{"subtype" => subtype displayString}
     self sendJson: (ClaudeBackend errorResponse: requestId message: "Unsupported control request")
     nil
 
   /// Answers a `can_use_tool` prompt per the configured policy, then
   /// continues streaming (nil) — except AskUserQuestion, which needs a
   /// human: deny it and end the turn like CodexClient does.
-  handlePermissionAsk: request :: Dictionary requestId: requestId :: String -> Result(Dictionary, AgentError) | Nil =>
+  handlePermissionAsk: request :: Dictionary
+    requestId: requestId :: String -> Result(Dictionary, AgentError) | Nil =>
     // `tool_name` / `input` may be missing or null; either takes the default.
     #{?"tool_name" => rawName, ?"input" => rawInput} := request
     toolName := rawName match: [
@@ -414,13 +380,15 @@ typed Actor subclass: ClaudeBackend
       d :: Dictionary -> d;
       _ -> #{}
     ]
-    toolName =:= "AskUserQuestion"
-      ifTrue: [
-        Logger warn: "claude requires user input, failing turn"
-        self sendJson: (ClaudeBackend denyResponse: requestId message: "No user available to answer questions.")
-        self emitEvent: request
-        ^Result error: (ClaudeError turnInputRequired: request)
-      ]
+    toolName =:= "AskUserQuestion" ifTrue: [
+      Logger warn: "claude requires user input, failing turn"
+      self
+        sendJson: (ClaudeBackend
+          denyResponse: requestId
+          message: "No user available to answer questions.")
+      self emitEvent: request
+      ^Result error: (ClaudeError turnInputRequired: request)
+    ]
     decision := ClaudeBackend
       decidePermission: toolName
       input: input
@@ -440,17 +408,16 @@ typed Actor subclass: ClaudeBackend
 
   // --- Event emission ---
   emitEvent: msg :: Dictionary -> Nil =>
-    self.onEvent isNil
-      ifFalse: [
-        event := #{
-          "raw" => msg,
-          "method" => (msg at: "type" ifAbsent: [nil]),
-          "usage" => (ClaudeBackend extractUsage: msg),
-          "rateLimits" => nil,
-          "timestamp" => (DateTime now asTimestamp * 1000)
-        }
-        self.onEvent value: event
-      ]
+    self.onEvent isNil ifFalse: [
+      event := #{
+        "raw" => msg,
+        "method" => (msg at: "type" ifAbsent: [nil]),
+        "usage" => (ClaudeBackend extractUsage: msg),
+        "rateLimits" => nil,
+        "timestamp" => (DateTime now asTimestamp * 1000)
+      }
+      self.onEvent value: event
+    ]
     nil
 
   // --- Subprocess lifecycle ---
@@ -462,10 +429,9 @@ typed Actor subclass: ClaudeBackend
 
   stopProcess -> Nil =>
     Logger debug: "claude process stopping"
-    (self hasField: #proc)
-      ifTrue: [
-        self.proc close
-        self.proc stop
-        self clearField: #proc
-      ]
+    (self hasField: #proc) ifTrue: [
+      self.proc close
+      self.proc stop
+      self clearField: #proc
+    ]
     nil

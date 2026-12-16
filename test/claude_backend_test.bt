@@ -11,27 +11,18 @@ TestCase subclass: ClaudeBackendTest
 
   // --- Lifecycle (no subprocess launched) ---
   testStartCreatesActor =>
-    backend := ClaudeBackend
-      start: "/tmp"
-      config: #{"command" => "echo hello"}
-      onEvent: nil
+    backend := ClaudeBackend start: "/tmp" config: #{"command" => "echo hello"} onEvent: nil
     self assert: backend isAlive
     self assert: backend stop equals: #ok
 
   testStopProcessWithoutLaunch =>
-    backend := ClaudeBackend
-      start: "/tmp"
-      config: #{"command" => "echo hello"}
-      onEvent: nil
+    backend := ClaudeBackend start: "/tmp" config: #{"command" => "echo hello"} onEvent: nil
     self assert: backend stopProcess equals: nil
     self assert: backend isAlive
     self assert: backend stop equals: #ok
 
   testStopProcessIdempotent =>
-    backend := ClaudeBackend
-      start: "/tmp"
-      config: #{"command" => "echo hello"}
-      onEvent: nil
+    backend := ClaudeBackend start: "/tmp" config: #{"command" => "echo hello"} onEvent: nil
     backend stopProcess
     self assert: backend stopProcess equals: nil
     self assert: backend stop equals: #ok
@@ -39,17 +30,11 @@ TestCase subclass: ClaudeBackendTest
   testControlRequestWithoutIdIsDropped =>
     // A missing or null `request` reads as {}, so a request with no id is
     // dropped (nil) rather than raising before any reply.
-    backend := ClaudeBackend
-      start: "/tmp"
-      config: #{}
-      onEvent: nil
-    self assert: (backend handleControl: #{
-      "type" => "control_request"
-    }) equals: nil
-    self assert: (backend handleControl: #{
-      "type" => "control_request",
-      "request" => nil
-    }) equals: nil
+    backend := ClaudeBackend start: "/tmp" config: #{} onEvent: nil
+    self assert: (backend handleControl: #{"type" => "control_request"}) equals: nil
+    self
+      assert: (backend handleControl: #{"type" => "control_request", "request" => nil})
+      equals: nil
     self assert: backend isAlive
     self assert: backend stop equals: #ok
 
@@ -74,10 +59,7 @@ TestCase subclass: ClaudeBackendTest
       "resumeSessionId" => nil
     }
     self assert: (ClaudeBackend settingsFrom: nulls) equals: defaults
-    given := ClaudeBackend settingsFrom: #{
-      "command" => "c",
-      "readTimeoutMs" => 7
-    }
+    given := ClaudeBackend settingsFrom: #{"command" => "c", "readTimeoutMs" => 7}
     self assert: (given at: #command) equals: "c"
     self assert: (given at: #readTimeoutMs) equals: 7
 
@@ -95,20 +77,16 @@ TestCase subclass: ClaudeBackendTest
       onEvent: nil
     self assert: backend launch isOk
     self
-      assert: (backend handlePermissionAsk: #{
-        "tool_name" => nil,
-        "input" => nil
-      } requestId: "r1")
+      assert: (backend handlePermissionAsk: #{"tool_name" => nil, "input" => nil} requestId: "r1")
       equals: nil
     // `cat` writes the file asynchronously: wait (bounded) for the reply line,
     // and only then stop the process (stopping first can kill `cat` unread).
     waited := 0
-    [(File exists: out) and: [((File readAll: out) unwrap size) > 0]]
-      whileFalse: [
-        waited > 5000 ifTrue: [self fail: "fake claude captured no output"]
-        Erlang timer sleep: 50
-        waited := waited + 50
-      ]
+    [(File exists: out) and: [((File readAll: out) unwrap size) > 0]] whileFalse: [
+      waited > 5000 ifTrue: [self fail: "fake claude captured no output"]
+      Erlang timer sleep: 50
+      waited := waited + 50
+    ]
     backend stopProcess
     backend stop
     line := ((File readAll: out) unwrap lines) first
@@ -121,20 +99,11 @@ TestCase subclass: ClaudeBackendTest
 
   testResultWithNullSubtypeIsSuccess =>
     // A present `"subtype": null` reads like a missing key: success.
-    backend := ClaudeBackend
-      start: "/tmp"
-      config: #{}
-      onEvent: nil
-    self assert: (backend handleResult: #{
-      "type" => "result",
-      "subtype" => nil
-    }) isOk
+    backend := ClaudeBackend start: "/tmp" config: #{} onEvent: nil
+    self assert: (backend handleResult: #{"type" => "result", "subtype" => nil}) isOk
     self assert: (backend handleResult: #{"type" => "result"}) isOk
     self
-      assert: (backend handleResult: #{
-        "type" => "result",
-        "subtype" => "error_max_turns"
-      }) isError
+      assert: (backend handleResult: #{"type" => "result", "subtype" => "error_max_turns"}) isError
     backend stop
 
   testStreamSkipsNullNonObjectAndMalformedLines =>
@@ -144,18 +113,14 @@ TestCase subclass: ClaudeBackendTest
     // The fake process starts from a clean directory.
     result := Json generate: #{"type" => "result", "subtype" => nil}
     script := self fakeProcessIn: dir printing: #("null", "[]", "42", """str""", "not json", result)
-    backend := ClaudeBackend
-      start: dir
-      config: #{"command" => script}
-      onEvent: nil
+    backend := ClaudeBackend start: dir config: #{"command" => script} onEvent: nil
     self assert: backend launch isOk
     outcome := nil
     steps := 0
-    [outcome isNil and: [steps < 30]]
-      whileTrue: [
-        outcome := backend streamStep
-        steps := steps + 1
-      ]
+    [outcome isNil and: [steps < 30]] whileTrue: [
+      outcome := backend streamStep
+      steps := steps + 1
+    ]
     backend stopProcess
     backend stop
     File deleteAll: dir
@@ -165,7 +130,19 @@ TestCase subclass: ClaudeBackendTest
   // --- Launch args ---
   testLaunchArgsDefaults =>
     args := ClaudeBackend launchArgs: #{} resumeSessionId: nil
-    self assert: args equals: #("--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-prompt-tool", "stdio", "--permission-mode", "acceptEdits")
+    self
+      assert: args
+      equals: #(
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-prompt-tool",
+        "stdio",
+        "--permission-mode",
+        "acceptEdits"
+      )
 
   testLaunchArgsResumeAndTools =>
     args := ClaudeBackend
@@ -254,10 +231,7 @@ TestCase subclass: ClaudeBackendTest
 
   // --- Usage extraction ---
   testExtractUsageFromResult =>
-    msg := #{
-      "type" => "result",
-      "usage" => #{"input_tokens" => 100, "output_tokens" => 50}
-    }
+    msg := #{"type" => "result", "usage" => #{"input_tokens" => 100, "output_tokens" => 50}}
     usage := ClaudeBackend extractUsage: msg
     self deny: usage isNil
     self assert: (usage at: "input") equals: 100
@@ -267,11 +241,7 @@ TestCase subclass: ClaudeBackendTest
   testExtractUsageUsesTotalWhenPresent =>
     msg := #{
       "type" => "result",
-      "usage" => #{
-        "input_tokens" => 100,
-        "output_tokens" => 50,
-        "total_tokens" => 200
-      }
+      "usage" => #{"input_tokens" => 100, "output_tokens" => 50, "total_tokens" => 200}
     }
     usage := ClaudeBackend extractUsage: msg
     self assert: (usage at: "total") equals: 200
@@ -294,11 +264,7 @@ TestCase subclass: ClaudeBackendTest
   testExtractUsageNullCountersCountAsZero =>
     usage := ClaudeBackend
       extractUsage: #{
-        "usage" => #{
-          "input_tokens" => nil,
-          "output_tokens" => 2,
-          "total_tokens" => nil
-        }
+        "usage" => #{"input_tokens" => nil, "output_tokens" => 2, "total_tokens" => nil}
       }
     self assert: (usage at: "input") equals: 0
     self assert: (usage at: "output") equals: 2
@@ -316,7 +282,9 @@ TestCase subclass: ClaudeBackendTest
     self assert: (ClaudeError turnTimeout) kind equals: "turn_timeout"
     self assert: (ClaudeError turnInputRequired: #{}) kind equals: "turn_input_required"
     self assert: (ClaudeError portExit: 1) kind equals: "port_exit"
-    self assert: (ClaudeError startupFailed: "init" detail: (ClaudeError responseTimeout: "y")) kind equals: "startup_failed"
+    self
+      assert: (ClaudeError startupFailed: "init" detail: (ClaudeError responseTimeout: "y")) kind
+      equals: "startup_failed"
     self assert: (ClaudeError permissionDenied: "Bash") kind equals: "permission_denied"
     self assert: (ClaudeError responseTimeout: "z") kind equals: "response_timeout"
 
@@ -340,12 +308,11 @@ TestCase subclass: ClaudeBackendTest
   fakeProcessIn: dir :: String printing: lines :: List(String) -> String =>
     File deleteAll: dir
     File mkdirAll: dir
-    lines isEmpty
-      ifFalse: [
-        File writeAll: dir ++ "/lines.txt" contents: (lines inject: "" into: [:acc :l |
-          acc ++ l ++ "\n"
-        ])
-      ]
+    lines isEmpty ifFalse: [
+      File
+        writeAll: dir ++ "/lines.txt"
+        contents: (lines inject: "" into: [:acc :l | acc ++ l ++ "\n"])
+    ]
     source := "main(_) ->\n"
       ++ "    Dir = filename:dirname(escript:script_name()),\n"
       ++ "    case file:read_file(filename:join(Dir, ""lines.txt"")) of\n"

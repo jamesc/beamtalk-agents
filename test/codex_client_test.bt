@@ -5,30 +5,21 @@ TestCase subclass: CodexClientTest
 
   testStartCreatesActor =>
     config := #{"command" => "echo hello", "readTimeoutMs" => 1000}
-    client := CodexClient
-      start: "/tmp"
-      config: config
-      onEvent: nil
+    client := CodexClient start: "/tmp" config: config onEvent: nil
     self assert: client isAlive
     self assert: client stop equals: #ok
 
   // --- stopProcess guards (late proc slot) ---
   testStopProcessWithoutLaunch =>
     config := #{"command" => "echo hello", "readTimeoutMs" => 1000}
-    client := CodexClient
-      start: "/tmp"
-      config: config
-      onEvent: nil
+    client := CodexClient start: "/tmp" config: config onEvent: nil
     self assert: client stopProcess equals: nil
     self assert: client isAlive
     self assert: client stop equals: #ok
 
   testStopProcessIdempotent =>
     config := #{"command" => "echo hello", "readTimeoutMs" => 1000}
-    client := CodexClient
-      start: "/tmp"
-      config: config
-      onEvent: nil
+    client := CodexClient start: "/tmp" config: config onEvent: nil
     client stopProcess
     self assert: client stopProcess equals: nil
     self assert: client stop equals: #ok
@@ -52,13 +43,7 @@ TestCase subclass: CodexClientTest
 
   testExtractUsageFromUsageField =>
     msg := #{
-      "params" => #{
-        "usage" => #{
-          "inputTokens" => 200,
-          "outputTokens" => 80,
-          "totalTokens" => 280
-        }
-      }
+      "params" => #{"usage" => #{"inputTokens" => 200, "outputTokens" => 80, "totalTokens" => 280}}
     }
     usage := CodexClient extractUsage: msg
     self deny: usage isNil
@@ -83,10 +68,9 @@ TestCase subclass: CodexClientTest
   testSettingsDefaultMissingAndNullConfigValues =>
     defaults := #{#command => "codex app-server", #readTimeoutMs => 5000}
     self assert: (CodexClient settingsFrom: #{}) equals: defaults
-    self assert: (CodexClient settingsFrom: #{
-      "command" => nil,
-      "readTimeoutMs" => nil
-    }) equals: defaults
+    self
+      assert: (CodexClient settingsFrom: #{"command" => nil, "readTimeoutMs" => nil})
+      equals: defaults
     given := CodexClient settingsFrom: #{"command" => "c", "readTimeoutMs" => 7}
     self assert: (given at: #command) equals: "c"
     self assert: (given at: #readTimeoutMs) equals: 7
@@ -108,11 +92,7 @@ TestCase subclass: CodexClientTest
       "params" => #{
         "tokenUsage" => nil,
         "total_token_usage" => nil,
-        "usage" => #{
-          "input_tokens" => 3,
-          "output_tokens" => 4,
-          "total_tokens" => 7
-        }
+        "usage" => #{"input_tokens" => 3, "output_tokens" => 4, "total_tokens" => 7}
       }
     }
     usage := CodexClient extractUsage: msg
@@ -135,13 +115,9 @@ TestCase subclass: CodexClientTest
     self assert: (usage at: "total") equals: 0
 
   testExtractRateLimitsNullSnakeFallsBackToCamel =>
-    msg := #{
-      "params" => #{"rate_limits" => nil, "rateLimits" => #{"requests" => 9}}
-    }
+    msg := #{"params" => #{"rate_limits" => nil, "rateLimits" => #{"requests" => 9}}}
     self assert: ((CodexClient extractRateLimits: msg) at: "requests") equals: 9
-    self assert: (CodexClient extractRateLimits: #{
-      "params" => #{"rate_limits" => nil}
-    }) equals: nil
+    self assert: (CodexClient extractRateLimits: #{"params" => #{"rate_limits" => nil}}) equals: nil
 
   testObjectOrDefaultsNullAndNonObjects =>
     // Response reads (`result`, `thread`, `turn`) go through this, so a null
@@ -151,9 +127,7 @@ TestCase subclass: CodexClientTest
     self assert: (CodexClient objectOr: #{"id" => 1}) equals: #{"id" => 1}
 
   testExtractRateLimitsNonObjectSnakeFallsBackToCamel =>
-    msg := #{
-      "params" => #{"rate_limits" => #(), "rateLimits" => #{"requests" => 9}}
-    }
+    msg := #{"params" => #{"rate_limits" => #(), "rateLimits" => #{"requests" => 9}}}
     self assert: ((CodexClient extractRateLimits: msg) at: "requests") equals: 9
 
   /// Writes an executable fake `codex` that prints `lines`, then drains stdin.
@@ -165,18 +139,14 @@ TestCase subclass: CodexClientTest
     done := Json generate: #{"method" => "turn/completed"}
     nullMethod := Json generate: #{"method" => nil}
     script := self fakeCodex: #("null", "[]", "42", """str""", "not json", nullMethod, done) in: dir
-    client := CodexClient
-      start: dir
-      config: #{"command" => script}
-      onEvent: nil
+    client := CodexClient start: dir config: #{"command" => script} onEvent: nil
     self assert: client launch isOk
     outcome := nil
     steps := 0
-    [outcome isNil and: [steps < 30]]
-      whileTrue: [
-        outcome := client streamStep
-        steps := steps + 1
-      ]
+    [outcome isNil and: [steps < 30]] whileTrue: [
+      outcome := client streamStep
+      steps := steps + 1
+    ]
     client stopProcess
     client stop
     File deleteAll: dir
@@ -187,10 +157,7 @@ TestCase subclass: CodexClientTest
     dir := (File absolutePath: "target/bt-test-tmp/codex-stream-b") unwrap
     reply := Json generate: #{"id" => 7, "result" => #{"ok" => true}}
     script := self fakeCodex: #("null", "[]", "42", """str""", "not json", reply) in: dir
-    client := CodexClient
-      start: dir
-      config: #{"command" => script}
-      onEvent: nil
+    client := CodexClient start: dir config: #{"command" => script} onEvent: nil
     self assert: client launch isOk
     response := client readResponse: 7 timeout: 5000
     client stopProcess
@@ -218,12 +185,11 @@ TestCase subclass: CodexClientTest
   fakeProcessIn: dir :: String printing: lines :: List(String) -> String =>
     File deleteAll: dir
     File mkdirAll: dir
-    lines isEmpty
-      ifFalse: [
-        File writeAll: dir ++ "/lines.txt" contents: (lines inject: "" into: [:acc :l |
-          acc ++ l ++ "\n"
-        ])
-      ]
+    lines isEmpty ifFalse: [
+      File
+        writeAll: dir ++ "/lines.txt"
+        contents: (lines inject: "" into: [:acc :l | acc ++ l ++ "\n"])
+    ]
     source := "main(_) ->\n"
       ++ "    Dir = filename:dirname(escript:script_name()),\n"
       ++ "    case file:read_file(filename:join(Dir, ""lines.txt"")) of\n"
