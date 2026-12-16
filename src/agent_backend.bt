@@ -1,6 +1,9 @@
 // Copyright 2026 James Casey
 // SPDX-License-Identifier: Apache-2.0
 
+/// What `AgentBackend startTurn:prompt:title:` answers: the turn's result, or why it failed.
+type TurnResult = Result(Dictionary, AgentError)
+
 /// AgentBackend — Protocol for coding-agent backends driven by AgentRunner.
 ///
 /// Any backend that can open a session, run turns from prompts, and stream
@@ -24,7 +27,7 @@
 /// - `stopProcess` shuts the backend down; safe to call twice.
 Protocol define: AgentBackend
   startSession -> Result(Dictionary, AgentError)
-  startTurn: sessionId :: String prompt: prompt :: String title: title :: String -> Result(Dictionary, AgentError)
+  startTurn: sessionId :: String prompt: prompt :: String title: title :: String -> TurnResult
   streamStep -> Result(Dictionary, AgentError) | Nil
   turnTimeout -> AgentError
   stopProcess -> Nil
