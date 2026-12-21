@@ -70,6 +70,11 @@ TestCase subclass: ClaudeSessionOptionsTest
       )
       equals: {"env", #("A=1", "B=2", "claude", "--verbose")}
 
+  testSpawnShapeRejectsBadEnvNames =>
+    self
+      should: [ClaudeBackend spawnShape: "claude" args: #() env: #{"A=B" => "x"}]
+      raise: #argument_error
+
   testSessionResultBeforeAnySession =>
     backend := ClaudeBackend start: "/tmp" config: #{} onEvent: nil
     result := backend sessionResult

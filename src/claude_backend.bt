@@ -125,9 +125,12 @@ typed Actor subclass: ClaudeBackend
     args
 
   /// The program and argv that launch `command` with `args` under the extra
-  /// environment `env`: unchanged without env, else through `env K=V ...`.
+  /// environment `env`: unchanged without env, else through `env K=V ...`
+  /// (the POSIX `env` utility, so per-session `env` is POSIX-only here).
+  /// Names are validated, so a name cannot smuggle in an `=` or an option.
   class spawnShape: command :: String args: args :: List(String) env: env :: Dictionary -> Tuple =>
     env isEmpty ifTrue: [^{command, args}]
+    SessionOptions validateEnv: env
     pairs := env keys sort collect: [:k | k ++ "=" ++ (env at: k)]
     {"env", pairs ++ #(command) ++ args}
 
@@ -466,12 +469,13 @@ typed Actor subclass: ClaudeBackend
 
   // --- Event emission ---
   emitEvent: msg :: Dictionary -> Nil =>
-    self noteUsage: (ClaudeBackend extractUsage: msg) from: msg
+    counters := ClaudeBackend extractUsage: msg
+    self noteUsage: counters from: msg
     self.onEvent isNil ifFalse: [
       event := #{
         "raw" => msg,
         "method" => (msg at: "type" ifAbsent: [nil]),
-        "usage" => (ClaudeBackend extractUsage: msg),
+        "usage" => counters,
         "rateLimits" => nil,
         "timestamp" => (DateTime now asTimestamp * 1000)
       }

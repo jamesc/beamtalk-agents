@@ -71,6 +71,7 @@ typed Actor subclass: CodexClient
   /// (unchanged when `env` is empty).
   class commandLine: command :: String env: env :: Dictionary -> String =>
     env isEmpty ifTrue: [^command]
+    SessionOptions validateEnv: env
     assigns := env keys sort collect: [:k | k ++ "=" ++ (self shellQuote: (env at: k))]
     "export " ++ (assigns join: " ") ++ "; " ++ command
 
@@ -485,7 +486,7 @@ typed Actor subclass: CodexClient
       event := #{
         "raw" => msg,
         "method" => (msg at: "method" ifAbsent: [nil]),
-        "usage" => (CodexClient extractUsage: msg),
+        "usage" => counters,
         "rateLimits" => (CodexClient extractRateLimits: msg),
         "timestamp" => (DateTime now asTimestamp * 1000)
       }

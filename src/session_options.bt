@@ -20,6 +20,22 @@ typed Value subclass: SessionOptions
   field: mcpServers :: Dictionary = #{}
   field: env :: Dictionary = #{}
 
+  /// Raises a structured `argument_error` unless every key of `env` is a
+  /// plain variable name (`[A-Za-z_][A-Za-z0-9_]*`). A name cannot be
+  /// shell-quoted, so backends that build a command line check it first.
+  class validateEnv: env :: Dictionary -> Dictionary =>
+    env keys do: [:key |
+      (key matchesRegex: "^[A-Za-z_][A-Za-z0-9_]*$") ifFalse: [
+        Exception
+          signalKind: #argument_error
+          class: #SessionOptions
+          selector: #validateEnv:
+          hint: "invalid environment variable name """ ++ key displayString
+            ++ """; use letters, digits and underscores, not starting with a digit"
+      ]
+    ]
+    env
+
   /// `config` with these options added.
   applyTo: config :: Dictionary -> Dictionary =>
     merged := config

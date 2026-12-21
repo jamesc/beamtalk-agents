@@ -41,3 +41,20 @@ TestCase subclass: SessionOptionsTest
     self assert: result transcript equals: "/t.jsonl"
     self assert: SessionResult new sessionId equals: nil
     self assert: SessionResult new usage equals: #{"input" => 0, "output" => 0, "total" => 0}
+
+  testEnvNamesMustBePlainIdentifiers =>
+    self
+      assert: (SessionOptions validateEnv: #{"A_1" => "x", "_b" => "y"})
+      equals: #{"A_1" => "x", "_b" => "y"}
+    self
+      should: [SessionOptions validateEnv: #{"A; touch /tmp/pwned" => "x"}]
+      raise: #argument_error
+    self
+      should: [SessionOptions validateEnv: #{"1A" => "x"}]
+      raise: #argument_error
+    self
+      should: [SessionOptions validateEnv: #{"A=B" => "x"}]
+      raise: #argument_error
+    self
+      should: [SessionOptions validateEnv: #{"" => "x"}]
+      raise: #argument_error
