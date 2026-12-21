@@ -67,7 +67,7 @@ TestCase subclass: ClaudeSessionOptionsTest
     File mkdirAll: dir
     File
       writeAll: script
-      contents: "#!/bin/sh\necho ""env=$SECRET_X argv=$*"" > ""$(dirname ""$0"")/out.txt""\n"
+      contents: "#!/bin/sh\necho ""env=$SECRET_X path=$PATH argv=$*"" > ""$(dirname ""$0"")/out.txt""\n"
     Erlang file change_mode: script mode: 493
     backend := ClaudeBackend
       start: dir
@@ -76,7 +76,8 @@ TestCase subclass: ClaudeSessionOptionsTest
     // The fake exits at once, so startSession fails with the exit; the file is written first.
     backend startSession
     line := (File readAll: dir ++ "/out.txt") unwrap
-    self assert: (line startsWith: "env=s3cret argv=")
+    self assert: (line startsWith: "env=s3cret path=/")
+    // The configured env merges with the inherited environment.
     self deny: (line includesSubstring: "argv=s3cret")
     self deny: (line includesSubstring: "--permission-prompt-tool s3cret")
     self assert: backend stop equals: #ok
@@ -87,6 +88,19 @@ TestCase subclass: ClaudeSessionOptionsTest
       workspace: "/w/p"
       env: #{"CLAUDE_CONFIG_DIR" => "/tenant/cfg"}
     self assert: path equals: "/tenant/cfg/projects/-w-p/sid.jsonl"
+
+  testUsageReportsTheLatestResultNotTheFirst =>
+    backend := ClaudeBackend start: "/tmp" config: #{} onEvent: nil
+    backend handleMessage: #{
+      "type" => "result",
+      "usage" => #{"input_tokens" => 1, "output_tokens" => 1}
+    }
+    backend handleMessage: #{
+      "type" => "result",
+      "usage" => #{"input_tokens" => 5, "output_tokens" => 6}
+    }
+    self assert: backend sessionResult usage equals: #{"input" => 5, "output" => 6, "total" => 11}
+    self assert: backend stop equals: #ok
 
   testSessionResultBeforeAnySession =>
     backend := ClaudeBackend start: "/tmp" config: #{} onEvent: nil

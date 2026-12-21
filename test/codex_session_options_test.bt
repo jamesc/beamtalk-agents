@@ -60,7 +60,25 @@ TestCase subclass: CodexSessionOptionsTest
     self assert: result usage equals: #{"input" => 0, "output" => 0, "total" => 0}
     self assert: client stop equals: #ok
 
+  testUsageReportsTheLatestThreadTotal =>
+    client := CodexClient start: "/tmp" config: #{} onEvent: nil
+    client emitEvent: #{
+      "params" => #{"tokenUsage" => #{"total" => #{"input_tokens" => 2, "output_tokens" => 3}}}
+    }
+    client emitEvent: #{
+      "params" => #{
+        "tokenUsage" => #{
+          "total" => #{"input_tokens" => 7, "output_tokens" => 9, "total_tokens" => 16}
+        }
+      }
+    }
+    self assert: client sessionResult usage equals: #{"input" => 7, "output" => 9, "total" => 16}
+    self assert: client stop equals: #ok
+
   testConformsToTheBackendSeam =>
     client := CodexClient start: "/tmp" config: #{"command" => "echo"} onEvent: nil
     self assert: (CodexClient conformsTo: #AgentBackend)
+    self assert: (CodexClient conformsTo: #SessionReporting)
+    self assert: (ClaudeBackend conformsTo: #SessionReporting)
+    self assert: (StubBackend conformsTo: #AgentBackend) equals: false
     self assert: client stop equals: #ok

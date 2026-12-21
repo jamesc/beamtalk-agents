@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /// SessionResult — backend-neutral summary of a session, the same shape for
-/// every backend: the session id (for resume), accumulated token usage
-/// (`{"input", "output", "total"}`), and a reference to the transcript
+/// every backend: the session id (for resume), the latest token usage the backend
+/// reported (`{"input", "output", "total"}`; Codex: the thread total, Claude: the
+/// last `result` message's usage), and a reference to the transcript
 /// (a file path, or nil when the backend exposes none).
 typed Value subclass: SessionResult
   field: sessionId :: String | Nil = nil
