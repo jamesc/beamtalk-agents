@@ -322,7 +322,7 @@ typed Actor subclass: CodexClient
     // Step 3: thread/start request
     threadReqId := self
       sendRequest: "thread/start"
-      params: (CodexClient threadStartParams: self.settings cwd: self.workspacePath)
+      params: (CodexClient threadStartParams: self settings cwd: self.workspacePath)
     threadResp := self readResponse: threadReqId timeout: readTimeout
     threadResp isError ifTrue: [
       Logger
@@ -359,7 +359,7 @@ typed Actor subclass: CodexClient
     turnId := self
       sendRequest: "turn/start"
       params: (CodexClient
-        turnStartParams: self.settings
+        turnStartParams: self settings
         threadId: threadId
         prompt: prompt
         title: title
