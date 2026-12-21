@@ -1,0 +1,43 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// Tests for SessionOptions and SessionResult.
+
+TestCase subclass: SessionOptionsTest
+
+  testDefaultsAddNothing =>
+    self assert: (SessionOptions new applyTo: #{"command" => "c"}) equals: #{"command" => "c"}
+
+  // => passes
+  testEveryOptionLandsUnderItsConfigKey =>
+    options := SessionOptions
+      model: "opus"
+      reasoning: "high"
+      systemPrompt: "Be brief."
+      mcpServers: #{"linear" => #{"url" => "https://mcp.example/sse"}}
+      env: #{"LINEAR_API_KEY" => "secret"}
+    self
+      assert: (options applyTo: #{"command" => "c"})
+      equals: #{
+        "command" => "c",
+        "model" => "opus",
+        "reasoning" => "high",
+        "systemPrompt" => "Be brief.",
+        "mcpServers" => #{"linear" => #{"url" => "https://mcp.example/sse"}},
+        "env" => #{"LINEAR_API_KEY" => "secret"}
+      }
+
+  testOptionsOverrideTheConfigTheyAreMergedInto =>
+    options := SessionOptions new withModel: "sonnet"
+    self assert: ((options applyTo: #{"model" => "old"}) at: "model") equals: "sonnet"
+
+  testSessionResultShape =>
+    result := SessionResult
+      sessionId: "s1"
+      usage: #{"input" => 1, "output" => 2, "total" => 3}
+      transcript: "/t.jsonl"
+    self assert: result sessionId equals: "s1"
+    self assert: result usage equals: #{"input" => 1, "output" => 2, "total" => 3}
+    self assert: result transcript equals: "/t.jsonl"
+    self assert: SessionResult new sessionId equals: nil
+    self assert: SessionResult new usage equals: #{"input" => 0, "output" => 0, "total" => 0}

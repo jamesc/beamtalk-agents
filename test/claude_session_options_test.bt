@@ -1,0 +1,93 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// Per-session options for ClaudeBackend: the CLI arguments and spawn shape.
+
+TestCase subclass: ClaudeSessionOptionsTest
+
+  testNoOptionsAddNoFlags =>
+    args := ClaudeBackend launchArgs: #{} resumeSessionId: nil
+    self deny: (args includes: "--model")
+    self deny: (args includes: "--effort")
+    self deny: (args includes: "--append-system-prompt")
+    self deny: (args includes: "--mcp-config")
+
+  testModelFlag =>
+    args := ClaudeBackend launchArgs: #{"model" => "opus"} resumeSessionId: nil
+    self assert: (args at: (args indexOf: "--model") + 1) equals: "opus"
+
+  testReasoningFlag =>
+    args := ClaudeBackend launchArgs: #{"reasoning" => "high"} resumeSessionId: nil
+    self assert: (args at: (args indexOf: "--effort") + 1) equals: "high"
+
+  testSystemPromptFlag =>
+    args := ClaudeBackend launchArgs: #{"systemPrompt" => "Be brief."} resumeSessionId: nil
+    self assert: (args at: (args indexOf: "--append-system-prompt") + 1) equals: "Be brief."
+
+  testMcpServersFlagCarriesJson =>
+    servers := #{"linear" => #{"command" => "npx", "args" => #("-y", "linear-mcp")}}
+    args := ClaudeBackend launchArgs: #{"mcpServers" => servers} resumeSessionId: nil
+    index := args indexOf: "--mcp-config"
+    self assert: (index > 0)
+    parsed := (Json parse: (args at: index + 1)) unwrap
+    self assert: parsed equals: #{"mcpServers" => servers}
+
+  testNullOptionsAddNoFlags =>
+    args := ClaudeBackend
+      launchArgs: #{"model" => nil, "reasoning" => nil, "systemPrompt" => nil, "mcpServers" => #{}}
+      resumeSessionId: nil
+    self assert: args equals: (ClaudeBackend launchArgs: #{} resumeSessionId: nil)
+
+  testSettingsCarryOptionsAndDefaults =>
+    settings := ClaudeBackend settingsFrom: #{
+      "model" => "opus",
+      "reasoning" => "high",
+      "systemPrompt" => "p",
+      "mcpServers" => #{"a" => #{}},
+      "env" => #{"K" => "v"}
+    }
+    self assert: (settings at: #model) equals: "opus"
+    self assert: (settings at: #reasoning) equals: "high"
+    self assert: (settings at: #systemPrompt) equals: "p"
+    self assert: (settings at: #mcpServers) equals: #{"a" => #{}}
+    self assert: (settings at: #env) equals: #{"K" => "v"}
+    empty := ClaudeBackend settingsFrom: #{"env" => nil, "mcpServers" => nil}
+    self assert: (empty at: #env) equals: #{}
+    self assert: (empty at: #mcpServers) equals: #{}
+    self assert: (empty at: #model) equals: nil
+
+  testSpawnShapeWithoutEnvIsUnchanged =>
+    self
+      assert: (ClaudeBackend spawnShape: "claude" args: #("--verbose") env: #{})
+      equals: {"claude", #("--verbose")}
+
+  testSpawnShapeWithEnvGoesThroughEnv =>
+    self
+      assert: (ClaudeBackend
+        spawnShape: "claude"
+        args: #("--verbose")
+        env: #{"B" => "2", "A" => "1"}
+      )
+      equals: {"env", #("A=1", "B=2", "claude", "--verbose")}
+
+  testSessionResultBeforeAnySession =>
+    backend := ClaudeBackend start: "/tmp" config: #{} onEvent: nil
+    result := backend sessionResult
+    self assert: result sessionId equals: nil
+    self assert: result transcript equals: nil
+    self assert: result usage equals: #{"input" => 0, "output" => 0, "total" => 0}
+    self assert: backend stop equals: #ok
+
+  testSessionResultAfterTurnCarriesIdUsageAndTranscript =>
+    backend := ClaudeBackend start: "/work/my.proj" config: #{} onEvent: nil
+    backend handleMessage: #{"type" => "system", "subtype" => "init", "session_id" => "abc"}
+    backend handleMessage: #{
+      "type" => "result",
+      "subtype" => "success",
+      "usage" => #{"input_tokens" => 3, "output_tokens" => 4}
+    }
+    result := backend sessionResult
+    self assert: result sessionId equals: "abc"
+    self assert: result usage equals: #{"input" => 3, "output" => 4, "total" => 7}
+    self assert: (result transcript endsWith: "/projects/-work-my-proj/abc.jsonl")
+    self assert: backend stop equals: #ok

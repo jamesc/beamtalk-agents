@@ -1,0 +1,11 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// SessionResult — backend-neutral summary of a session, the same shape for
+/// every backend: the session id (for resume), accumulated token usage
+/// (`{"input", "output", "total"}`), and a reference to the transcript
+/// (a file path, or nil when the backend exposes none).
+typed Value subclass: SessionResult
+  field: sessionId :: String | Nil = nil
+  field: usage :: Dictionary = #{"input" => 0, "output" => 0, "total" => 0}
+  field: transcript :: String | Nil = nil

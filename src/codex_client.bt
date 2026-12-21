@@ -10,7 +10,10 @@
 /// Config is a plain Dictionary (no host-app config coupling, so this
 /// file moves between packages unchanged). Keys, both optional:
 /// "command" (default "codex app-server"), "readTimeoutMs" (default
-/// 5000).
+/// 5000), plus the per-session options of SessionOptions: "model",
+/// "reasoning" (turn `effort`), "systemPrompt" (`developerInstructions`),
+/// "mcpServers" (`config.mcp_servers`) and "env" (exported in the shell
+/// line that launches the app-server).
 typed Actor subclass: CodexClient
   late state: proc :: Subprocess
   state: nextId :: Integer
@@ -18,6 +21,14 @@ typed Actor subclass: CodexClient
   state: command :: String = "codex app-server"
   state: readTimeoutMs :: Integer = 5000
   state: onEvent :: Block(Dictionary, Object) | Nil = nil
+  state: model :: String | Nil = nil
+  state: reasoning :: String | Nil = nil
+  state: systemPrompt :: String | Nil = nil
+  state: mcpServers :: Dictionary = #{}
+  state: env :: Dictionary = #{}
+  state: threadId :: String | Nil = nil
+  state: transcript :: String | Nil = nil
+  state: usage :: Dictionary = #{"input" => 0, "output" => 0, "total" => 0}
 
   /// Spawns a new CodexClient actor bound to the given workspace directory.
   class start: workspacePath :: String
@@ -33,11 +44,66 @@ typed Actor subclass: CodexClient
   /// The actor settings `config` asks for. A key that is missing or `null`
   /// (a config read from JSON) takes its default.
   class settingsFrom: config :: Dictionary -> Dictionary =>
-    #{?"command" => command, ?"readTimeoutMs" => readTimeoutMs} := config
+    #{
+      ?"command" => command,
+      ?"readTimeoutMs" => readTimeoutMs,
+      ?"model" => model,
+      ?"reasoning" => reasoning,
+      ?"systemPrompt" => systemPrompt,
+      ?"mcpServers" => mcpServers,
+      ?"env" => env
+    } := config
     #{
       #command => (command ifNil: ["codex app-server"]),
-      #readTimeoutMs => (readTimeoutMs ifNil: [5000])
+      #readTimeoutMs => (readTimeoutMs ifNil: [5000]),
+      #model => model,
+      #reasoning => reasoning,
+      #systemPrompt => systemPrompt,
+      #mcpServers => (mcpServers ifNil: [#{}]),
+      #env => (env ifNil: [#{}])
     }
+
+  /// `value` single-quoted for a POSIX shell.
+  class shellQuote: value :: String -> String =>
+    "'" ++ (value replaceAll: "'" with: "'\\''") ++ "'"
+
+  /// The shell line that runs `command` with `env` exported first
+  /// (unchanged when `env` is empty).
+  class commandLine: command :: String env: env :: Dictionary -> String =>
+    env isEmpty ifTrue: [^command]
+    assigns := env keys sort collect: [:k | k ++ "=" ++ (self shellQuote: (env at: k))]
+    "export " ++ (assigns join: " ") ++ "; " ++ command
+
+  /// `thread/start` params for a workspace and the per-session options.
+  class threadStartParams: settings :: Dictionary cwd: cwd :: String -> Dictionary =>
+    params :: Dictionary := #{"cwd" => cwd}
+    model := settings at: #model ifAbsent: [nil]
+    model isNil ifFalse: [params := params at: "model" put: model]
+    prompt := settings at: #systemPrompt ifAbsent: [nil]
+    prompt isNil ifFalse: [params := params at: "developerInstructions" put: prompt]
+    servers :: Dictionary := settings at: #mcpServers ifAbsent: [#{}]
+    servers isEmpty ifFalse: [params := params at: "config" put: #{"mcp_servers" => servers}]
+    params
+
+  /// `turn/start` params for a prompt, adding the reasoning `effort` and the
+  /// session's `model` when set.
+  class turnStartParams: settings :: Dictionary
+      threadId: threadId :: String
+      prompt: prompt :: String
+      title: title :: String
+      cwd: cwd :: String -> Dictionary =>
+    params :: Dictionary := #{
+      "threadId" => threadId,
+      "input" => #(#{"type" => "text", "text" => prompt}),
+      "cwd" => cwd,
+      "title" => title,
+      "sandboxPolicy" => #{"type" => "dangerFullAccess"}
+    }
+    reasoning := settings at: #reasoning ifAbsent: [nil]
+    reasoning isNil ifFalse: [params := params at: "effort" put: reasoning]
+    model := settings at: #model ifAbsent: [nil]
+    model isNil ifFalse: [params := params at: "model" put: model]
+    params
 
   /// `value` if it is an object, else `{}` (a JSON `null` or a non-object).
   class objectOr: value :: Object -> Dictionary =>
@@ -132,6 +198,15 @@ typed Actor subclass: CodexClient
     {family, _} := Erlang os type
     family =:= #win32 ifTrue: [#("/c", command)] ifFalse: [#("-lc", command)]
 
+  /// The session settings held by this client, as `threadStartParams:` reads them.
+  settings -> Dictionary =>
+    #{
+      #model => self.model,
+      #reasoning => self.reasoning,
+      #systemPrompt => self.systemPrompt,
+      #mcpServers => self.mcpServers
+    }
+
   // --- Subprocess lifecycle ---
   terminate: _reason :: Object -> Nil => self stopProcess
 
@@ -149,7 +224,7 @@ typed Actor subclass: CodexClient
     procResult := [
       Subprocess
         open: CodexClient shellProgram
-        args: (CodexClient shellArgs: self.command)
+        args: (CodexClient shellArgs: (CodexClient commandLine: self.command env: self.env))
         dir: self.workspacePath
     ]
       on: Error
@@ -255,7 +330,9 @@ typed Actor subclass: CodexClient
     self sendNotification: "initialized" params: #{}
 
     // Step 3: thread/start request
-    threadReqId := self sendRequest: "thread/start" params: #{"cwd" => self.workspacePath}
+    threadReqId := self
+      sendRequest: "thread/start"
+      params: (CodexClient threadStartParams: self.settings cwd: self.workspacePath)
     threadResp := self readResponse: threadReqId timeout: readTimeout
     threadResp isError ifTrue: [
       Logger
@@ -270,6 +347,8 @@ typed Actor subclass: CodexClient
       threadResult := CodexClient objectOr: (threadData at: "result" ifAbsent: [nil])
       thread := CodexClient objectOr: (threadResult at: "thread" ifAbsent: [nil])
       tid := thread at: "id" ifAbsent: [nil]
+      self.threadId := tid
+      self.transcript := thread at: "path" ifAbsent: [nil]
       Logger info: "codex session ready" metadata: #{"threadId" => tid displayString}
       #{"threadId" => tid}
     ]
@@ -289,13 +368,13 @@ typed Actor subclass: CodexClient
     readTimeout := self.readTimeoutMs
     turnId := self
       sendRequest: "turn/start"
-      params: #{
-        "threadId" => threadId,
-        "input" => #(#{"type" => "text", "text" => prompt}),
-        "cwd" => self.workspacePath,
-        "title" => title,
-        "sandboxPolicy" => #{"type" => "dangerFullAccess"}
-      }
+      params: (CodexClient
+        turnStartParams: self.settings
+        threadId: threadId
+        prompt: prompt
+        title: title
+        cwd: self.workspacePath
+      )
     turnResp := self readResponse: turnId timeout: readTimeout
     turnResp isError ifTrue: [
       Logger error: "codex turn/start failed" metadata: #{"error" => turnResp error displayString}
@@ -399,6 +478,8 @@ typed Actor subclass: CodexClient
 
   // --- Event emission ---
   emitEvent: msg :: Dictionary -> Nil =>
+    counters := CodexClient extractUsage: msg
+    counters isNil ifFalse: [self.usage := counters]
     self.onEvent isNil ifFalse: [
       // Enrich with extracted usage and rate limits
       event := #{
@@ -411,3 +492,10 @@ typed Actor subclass: CodexClient
       self.onEvent value: event
     ]
     nil
+
+  // --- Session result ---
+
+  /// Backend-neutral summary of the session so far (AgentBackend seam).
+  /// The transcript is the rollout file the app-server reports for the thread.
+  sessionResult -> SessionResult =>
+    SessionResult sessionId: self.threadId usage: self.usage transcript: self.transcript

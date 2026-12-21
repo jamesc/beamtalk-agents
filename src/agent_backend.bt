@@ -24,6 +24,10 @@ type TurnResult = Result(Dictionary, AgentError)
 ///   turn metadata (title is advisory; backends may ignore it).
 /// - `streamStep` reads the next event: nil means no terminal event yet
 ///   (call again); a Result ends the turn.
+/// - `sessionResult` answers a SessionResult (session id for resume, usage,
+///   transcript reference), the same shape for every backend.
+/// - Per-session options (SessionOptions) and the harness-type registry
+///   (BackendRegistry) are layered on `start:config:onEvent:`.
 /// - `stopProcess` shuts the backend down; safe to call twice.
 Protocol define: AgentBackend
   startSession -> Result(Dictionary, AgentError)
@@ -31,3 +35,4 @@ Protocol define: AgentBackend
   streamStep -> Result(Dictionary, AgentError) | Nil
   turnTimeout -> AgentError
   stopProcess -> Nil
+  sessionResult -> SessionResult

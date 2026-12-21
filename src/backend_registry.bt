@@ -1,0 +1,50 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// BackendRegistry — maps a harness type string to a backend class.
+///
+/// An immutable value: `standard` answers the built-ins (`claude-code`,
+/// `codex`) and `register:class:` answers a new registry with one more entry,
+/// so adding a backend (say `duo`) is one registration and callers that start
+/// sessions through `startType:...` need no change. A registered class
+/// answers `start:config:onEvent:` (as ClaudeBackend and CodexClient do).
+typed Value subclass: BackendRegistry
+  field: backends :: Dictionary = #{}
+
+  /// The built-in backends.
+  class standard -> BackendRegistry =>
+    BackendRegistry new: #{#backends => #{"claude-code" => ClaudeBackend, "codex" => CodexClient}}
+
+  /// A registry with `type` mapped to `backendClass` (replacing any earlier entry).
+  register: type :: String class: backendClass :: Object -> BackendRegistry =>
+    self withBackends: (self.backends at: type put: backendClass)
+
+  /// The registered harness types, sorted.
+  types -> List(String) => self.backends keys sort
+
+  includesType: type :: String -> Boolean => self.backends includesKey: type
+
+  /// The class registered for `type`. An unknown type raises a structured
+  /// `not_found` error whose hint names the type and the registered ones.
+  backendFor: type :: String -> Object =>
+    self.backends
+      at: type
+      ifAbsent: [
+        Exception
+          signalKind: #not_found
+          class: #BackendRegistry
+          selector: #backendFor:
+          hint: "unknown harness type """ ++ type ++ """; registered types: "
+            ++ (self types join: ", ")
+      ]
+
+  /// Starts a backend of harness `type` bound to `workspacePath`, with
+  /// `options` merged into `config`.
+  startType: type :: String
+      workspace: workspacePath :: String
+      config: config :: Dictionary
+      options: options :: SessionOptions
+      onEvent: callback :: Block(Dictionary, Object) | Nil -> Object =>
+    (self backendFor: type)
+      perform: #start:config:onEvent:
+      withArguments: #(workspacePath, (options applyTo: config), callback)

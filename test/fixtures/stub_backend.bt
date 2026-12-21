@@ -1,0 +1,11 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// StubBackend — a registry fixture: `start:config:onEvent:` answers what it
+/// was given, so tests can see exactly what the registry passed through.
+Object subclass: StubBackend
+
+  class start: workspacePath :: String
+      config: config :: Dictionary
+      onEvent: _callback :: Block(Dictionary, Object) | Nil -> Dictionary =>
+    #{"workspace" => workspacePath, "config" => config}

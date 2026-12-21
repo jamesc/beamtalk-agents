@@ -1,0 +1,77 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// Per-session options for CodexClient: the protocol fields and launch line.
+
+TestCase subclass: CodexSessionOptionsTest
+
+  testNoOptionsLeaveThreadStartUnchanged =>
+    self assert: (CodexClient threadStartParams: #{} cwd: "/w") equals: #{"cwd" => "/w"}
+
+  testModelGoesToThreadStart =>
+    params := CodexClient threadStartParams: #{#model => "gpt-5"} cwd: "/w"
+    self assert: (params at: "model") equals: "gpt-5"
+
+  testSystemPromptGoesToDeveloperInstructions =>
+    params := CodexClient threadStartParams: #{#systemPrompt => "Be brief."} cwd: "/w"
+    self assert: (params at: "developerInstructions") equals: "Be brief."
+
+  testMcpServersGoToConfigOverride =>
+    servers := #{"linear" => #{"command" => "npx"}}
+    params := CodexClient threadStartParams: #{#mcpServers => servers} cwd: "/w"
+    self assert: (params at: "config") equals: #{"mcp_servers" => servers}
+
+  testReasoningGoesToTurnEffort =>
+    params := CodexClient
+      turnStartParams: #{#reasoning => "high"}
+      threadId: "t"
+      prompt: "p"
+      title: "T"
+      cwd: "/w"
+    self assert: (params at: "effort") equals: "high"
+    self assert: (params at: "threadId") equals: "t"
+
+  testTurnWithoutOptionsHasNoEffortOrModel =>
+    params := CodexClient turnStartParams: #{} threadId: "t" prompt: "p" title: "T" cwd: "/w"
+    self deny: (params includesKey: "effort")
+    self deny: (params includesKey: "model")
+
+  testModelAlsoGoesToTurn =>
+    params := CodexClient
+      turnStartParams: #{#model => "gpt-5"}
+      threadId: "t"
+      prompt: "p"
+      title: "T"
+      cwd: "/w"
+    self assert: (params at: "model") equals: "gpt-5"
+
+  testEnvIsExportedBeforeTheCommand =>
+    self
+      assert: (CodexClient commandLine: "codex app-server" env: #{})
+      equals: "codex app-server"
+    self
+      assert: (CodexClient commandLine: "codex app-server" env: #{"B" => "2", "A" => "x y"})
+      equals: "export A='x y' B='2'; codex app-server"
+
+  testShellQuoteEscapesSingleQuotes =>
+    self assert: (CodexClient shellQuote: "it's") equals: "'it'\\''s'"
+
+  testSettingsCarryOptionsAndDefaults =>
+    settings := CodexClient settingsFrom: #{"model" => "m", "reasoning" => "low", "env" => nil}
+    self assert: (settings at: #model) equals: "m"
+    self assert: (settings at: #reasoning) equals: "low"
+    self assert: (settings at: #env) equals: #{}
+    self assert: (settings at: #mcpServers) equals: #{}
+
+  testSessionResultBeforeAnySession =>
+    client := CodexClient start: "/tmp" config: #{} onEvent: nil
+    result := client sessionResult
+    self assert: result sessionId equals: nil
+    self assert: result transcript equals: nil
+    self assert: result usage equals: #{"input" => 0, "output" => 0, "total" => 0}
+    self assert: client stop equals: #ok
+
+  testConformsToTheBackendSeam =>
+    client := CodexClient start: "/tmp" config: #{"command" => "echo"} onEvent: nil
+    self assert: (CodexClient conformsTo: #AgentBackend)
+    self assert: client stop equals: #ok

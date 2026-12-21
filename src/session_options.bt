@@ -1,0 +1,31 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// SessionOptions — per-session options every backend understands.
+///
+/// - `model` / `reasoning`: model name and reasoning level (nil = backend default).
+/// - `systemPrompt`: the worker's Markdown body (nil = none).
+/// - `mcpServers`: MCP servers by name; each value is the server's
+///   configuration object (`command`/`args`/`env` or `url`).
+/// - `env`: extra environment for the subprocess (resolved secrets).
+///
+/// `applyTo:` merges the options into a backend config dictionary under the
+/// keys "model", "reasoning", "systemPrompt", "mcpServers" and "env"; unset
+/// options add no key, so a backend's own defaults and existing callers are
+/// unaffected.
+typed Value subclass: SessionOptions
+  field: model :: String | Nil = nil
+  field: reasoning :: String | Nil = nil
+  field: systemPrompt :: String | Nil = nil
+  field: mcpServers :: Dictionary = #{}
+  field: env :: Dictionary = #{}
+
+  /// `config` with these options added.
+  applyTo: config :: Dictionary -> Dictionary =>
+    merged := config
+    self.model isNil ifFalse: [merged := merged at: "model" put: self.model]
+    self.reasoning isNil ifFalse: [merged := merged at: "reasoning" put: self.reasoning]
+    self.systemPrompt isNil ifFalse: [merged := merged at: "systemPrompt" put: self.systemPrompt]
+    self.mcpServers isEmpty ifFalse: [merged := merged at: "mcpServers" put: self.mcpServers]
+    self.env isEmpty ifFalse: [merged := merged at: "env" put: self.env]
+    merged
