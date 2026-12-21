@@ -1,0 +1,10 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// SessionReporting — optional companion to AgentBackend: `sessionResult`
+/// answers a SessionResult (session id for resume, usage, transcript
+/// reference), the same shape for every backend that implements it.
+/// ClaudeBackend and CodexClient do; a backend that does not stays a valid
+/// AgentBackend.
+Protocol define: SessionReporting
+  sessionResult -> SessionResult

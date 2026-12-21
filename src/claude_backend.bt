@@ -32,7 +32,10 @@
 /// moves to the `claude` registry package unchanged). Keys, all optional
 /// except through `settingsFrom:` defaults: "command", "permissionMode",
 /// "allowedTools", "disallowedTools", "readTimeoutMs",
-/// "resumeSessionId".
+/// "resumeSessionId"; plus the per-session options of SessionOptions:
+/// "model" (`--model`), "reasoning" (`--effort`), "systemPrompt"
+/// (`--append-system-prompt`), "mcpServers" (`--mcp-config` JSON) and "env"
+/// (extra subprocess environment, set on the spawned process, never in argv).
 typed Actor subclass: ClaudeBackend
   late state: proc :: Subprocess
   state: workspacePath :: String
@@ -44,6 +47,12 @@ typed Actor subclass: ClaudeBackend
   state: onEvent :: Block(Dictionary, Object) | Nil = nil
   state: sessionId :: String | Nil = nil
   state: resumeSessionId :: String | Nil = nil
+  state: model :: String | Nil = nil
+  state: reasoning :: String | Nil = nil
+  state: systemPrompt :: String | Nil = nil
+  state: mcpServers :: Dictionary = #{}
+  state: env :: Dictionary = #{}
+  state: usage :: Dictionary = #{"input" => 0, "output" => 0, "total" => 0}
 
   /// Spawns a new ClaudeBackend actor bound to the given workspace directory.
   class start: workspacePath :: String
@@ -62,7 +71,12 @@ typed Actor subclass: ClaudeBackend
       ?"allowedTools" => allowedTools,
       ?"disallowedTools" => disallowedTools,
       ?"readTimeoutMs" => readTimeoutMs,
-      ?"resumeSessionId" => resumeSessionId
+      ?"resumeSessionId" => resumeSessionId,
+      ?"model" => model,
+      ?"reasoning" => reasoning,
+      ?"systemPrompt" => systemPrompt,
+      ?"mcpServers" => mcpServers,
+      ?"env" => env
     } := config
     #{
       #command => (command ifNil: ["claude"]),
@@ -70,7 +84,12 @@ typed Actor subclass: ClaudeBackend
       #allowedTools => (allowedTools ifNil: [#()]),
       #disallowedTools => (disallowedTools ifNil: [#()]),
       #readTimeoutMs => (readTimeoutMs ifNil: [5000]),
-      #resumeSessionId => resumeSessionId
+      #resumeSessionId => resumeSessionId,
+      #model => model,
+      #reasoning => reasoning,
+      #systemPrompt => systemPrompt,
+      #mcpServers => (mcpServers ifNil: [#{}]),
+      #env => (env ifNil: [#{}])
     }
 
   // --- Launch ---
@@ -94,6 +113,15 @@ typed Actor subclass: ClaudeBackend
     disallowed :: List(String) := config at: "disallowedTools" ifAbsent: [#()]
     disallowed isEmpty ifFalse: [args := args ++ #("--disallowedTools", (disallowed join: ","))]
     sid isNil ifFalse: [args := args ++ #("--resume", sid)]
+    model := config at: "model" ifAbsent: [nil]
+    model isNil ifFalse: [args := args ++ #("--model", model)]
+    reasoning := config at: "reasoning" ifAbsent: [nil]
+    reasoning isNil ifFalse: [args := args ++ #("--effort", reasoning)]
+    prompt := config at: "systemPrompt" ifAbsent: [nil]
+    prompt isNil ifFalse: [args := args ++ #("--append-system-prompt", prompt)]
+    servers :: Dictionary := config at: "mcpServers" ifAbsent: [#{}]
+    servers isEmpty
+      ifFalse: [args := args ++ #("--mcp-config", (Json generate: #{"mcpServers" => servers}))]
     args
 
   /// Pure permission decision: deny wins over everything, an explicit
@@ -167,16 +195,40 @@ typed Actor subclass: ClaudeBackend
     output := rawOutput ifNil: [0]
     #{"input" => input, "output" => output, "total" => (total ifNil: [input + output])}
 
+  // --- Session result ---
+
+  /// Where the CLI writes this session's transcript: under
+  /// `$CLAUDE_CONFIG_DIR` (default `~/.claude`), in `projects/<cwd with
+  /// `/` and `.` as `-`>/<session id>.jsonl`.
+  class transcriptPath: sessionId :: String
+      workspace: workspace :: String
+      env: env :: Dictionary -> String =>
+    configDir := (env at: "CLAUDE_CONFIG_DIR" ifAbsent: [Erlang os getenv: "CLAUDE_CONFIG_DIR"]
+    ) match: [
+      d :: String -> d;
+      _ -> ((env at: "HOME" ifAbsent: [Erlang os getenv: "HOME"]) match: [
+        h :: String -> (h ++ "/.claude");
+        _ -> ".claude"
+      ]
+      )
+    ]
+    encoded := (workspace replaceAll: "/" with: "-") replaceAll: "." with: "-"
+    configDir ++ "/projects/" ++ encoded ++ "/" ++ sessionId ++ ".jsonl"
+
   /// Opens the `claude` subprocess and sets self.proc.
   launch -> Result(Nil, ClaudeError) =>
     args := ClaudeBackend
       launchArgs: #{
         "permissionMode" => self.permissionMode,
         "allowedTools" => self.allowedTools,
-        "disallowedTools" => self.disallowedTools
+        "disallowedTools" => self.disallowedTools,
+        "model" => self.model,
+        "reasoning" => self.reasoning,
+        "systemPrompt" => self.systemPrompt,
+        "mcpServers" => self.mcpServers
       }
       resumeSessionId: self.resumeSessionId
-    procResult := [Subprocess open: self.command args: args dir: self.workspacePath]
+    procResult := [Subprocess open: self.command args: args env: self.env dir: self.workspacePath]
       on: Error
       do: [:e |
         Logger error: "claude launch failed" metadata: #{"error" => e message}
@@ -409,17 +461,35 @@ typed Actor subclass: ClaudeBackend
 
   // --- Event emission ---
   emitEvent: msg :: Dictionary -> Nil =>
+    counters := ClaudeBackend extractUsage: msg
+    self noteUsage: counters from: msg
     self.onEvent isNil ifFalse: [
       event := #{
         "raw" => msg,
         "method" => (msg at: "type" ifAbsent: [nil]),
-        "usage" => (ClaudeBackend extractUsage: msg),
+        "usage" => counters,
         "rateLimits" => nil,
         "timestamp" => (DateTime now asTimestamp * 1000)
       }
       self.onEvent value: event
     ]
     nil
+
+  /// Records the usage a `result` message reports (the CLI's per-session
+  /// totals), so `sessionResult` answers the latest figures.
+  noteUsage: counters :: Dictionary | Nil from: msg :: Dictionary -> Nil =>
+    ((msg at: "type" ifAbsent: [nil]) =:= "result")
+      ifTrue: [counters isNil ifFalse: [self.usage := counters]]
+    nil
+
+  /// Backend-neutral summary of the session so far (AgentBackend seam).
+  sessionResult -> SessionResult =>
+    transcript := self.sessionId match: [
+      sid :: String ->
+        (ClaudeBackend transcriptPath: sid workspace: self.workspacePath env: self.env);
+      _ -> nil
+    ]
+    SessionResult sessionId: self.sessionId usage: self.usage transcript: transcript
 
   // --- Subprocess lifecycle ---
 

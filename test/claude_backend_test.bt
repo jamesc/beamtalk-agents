@@ -49,7 +49,12 @@ TestCase subclass: ClaudeBackendTest
       #allowedTools => #(),
       #disallowedTools => #(),
       #readTimeoutMs => 5000,
-      #resumeSessionId => nil
+      #resumeSessionId => nil,
+      #model => nil,
+      #reasoning => nil,
+      #systemPrompt => nil,
+      #mcpServers => #{},
+      #env => #{}
     }
     self assert: (ClaudeBackend settingsFrom: #{}) equals: defaults
     nulls := #{
@@ -58,7 +63,12 @@ TestCase subclass: ClaudeBackendTest
       "allowedTools" => nil,
       "disallowedTools" => nil,
       "readTimeoutMs" => nil,
-      "resumeSessionId" => nil
+      "resumeSessionId" => nil,
+      "model" => nil,
+      "reasoning" => nil,
+      "systemPrompt" => nil,
+      "mcpServers" => nil,
+      "env" => nil
     }
     self assert: (ClaudeBackend settingsFrom: nulls) equals: defaults
     given := ClaudeBackend settingsFrom: #{"command" => "c", "readTimeoutMs" => 7}

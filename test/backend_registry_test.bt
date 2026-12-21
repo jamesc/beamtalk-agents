@@ -1,0 +1,68 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// Tests for BackendRegistry: lookup, unknown type, registering a stub.
+
+TestCase subclass: BackendRegistryTest
+
+  testStandardRegistersTheBuiltIns =>
+    registry := BackendRegistry standard
+    self assert: registry types equals: #("claude-code", "codex")
+    self assert: (registry backendFor: "claude-code") equals: ClaudeBackend
+    self assert: (registry backendFor: "codex") equals: CodexClient
+    self assert: (registry includesType: "codex")
+    self deny: (registry includesType: "duo")
+
+  testUnknownTypeRaisesStructuredErrorNamingTypeAndRegistered =>
+    caught := [BackendRegistry standard backendFor: "duo"] on: Error do: [:e | e]
+    self assert: caught kind equals: #not_found
+    self assert: (caught hint includesSubstring: """duo""")
+    self assert: (caught hint includesSubstring: "claude-code, codex")
+
+  testUnknownTypeIsCatchableByKind =>
+    self should: [BackendRegistry standard backendFor: "duo"] raise: #not_found
+
+  testRegisterAddsABackendWithoutChangingTheOriginal =>
+    standard := BackendRegistry standard
+    extended := standard register: "duo" class: StubBackend
+    self assert: (extended backendFor: "duo") equals: StubBackend
+    self assert: extended types equals: #("claude-code", "codex", "duo")
+    self assert: standard types equals: #("claude-code", "codex")
+
+  testStartTypeStartsTheRegisteredBackendWithOptionsMerged =>
+    registry := BackendRegistry standard register: "duo" class: StubBackend
+    options := SessionOptions new withModel: "m" |> withReasoning: "low"
+    started := registry
+      startType: "duo"
+      workspace: "/w"
+      config: #{"command" => "duo"}
+      options: options
+      onEvent: nil
+    self
+      assert: started
+      equals: #{
+        "workspace" => "/w",
+        "config" => #{"command" => "duo", "model" => "m", "reasoning" => "low"}
+      }
+
+  testStartTypeWithUnknownTypeRaises =>
+    self
+      should: [
+        BackendRegistry standard
+          startType: "nope"
+          workspace: "/w"
+          config: #{}
+          options: SessionOptions new
+          onEvent: nil
+      ]
+      raise: #not_found
+
+  testStartTypeStartsABuiltIn =>
+    backend := BackendRegistry standard
+      startType: "claude-code"
+      workspace: "/tmp"
+      config: #{}
+      options: (SessionOptions new withModel: "opus")
+      onEvent: nil
+    self assert: (backend isKindOf: ClaudeBackend)
+    self assert: (backend perform: #stop) equals: #ok
