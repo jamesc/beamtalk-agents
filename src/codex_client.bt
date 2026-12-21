@@ -14,6 +14,10 @@
 /// "reasoning" (turn `effort`), "systemPrompt" (`developerInstructions`),
 /// "mcpServers" (`config.mcp_servers`) and "env" (set on the
 /// app-server process, never put on its command line).
+///
+/// Secrets: `env` and `mcpServers` are redacted from the actor's status and
+/// crash reports, and neither agent output nor the configured command line is
+/// logged as written (see LogSafe).
 typed Actor subclass: CodexClient
   late state: proc :: Subprocess
   state: nextId :: Integer
@@ -29,6 +33,15 @@ typed Actor subclass: CodexClient
   state: threadId :: String | Nil = nil
   state: transcript :: String | Nil = nil
   state: usage :: Dictionary = #{"input" => 0, "output" => 0, "total" => 0}
+
+  class secretState -> List(Symbol) => #(#env, #mcpServers)
+
+  /// Messages that carry agent output, or answer `mcpServers`.
+  class secretSelectors -> List(Symbol) =>
+    #(
+      #settings, #handleStreamMessage:, #streamStep, #readResponse:timeout:, #emitEvent:,
+      #sendJson:, #sendRequest:params:, #sendNotification:params:
+    )
 
   /// Spawns a new CodexClient actor bound to the given workspace directory.
   class start: workspacePath :: String
@@ -174,6 +187,29 @@ typed Actor subclass: CodexClient
       _ -> #{}
     ]
 
+  // --- What may be logged ---
+
+  /// Methods that may be logged by name.
+  class knownMethods -> List(String) =>
+    #(
+      "thread/started", "thread/tokenUsage/updated", "turn/started", "turn/completed",
+      "turn/failed", "turn/cancelled", "item/started", "item/completed", "item/agentMessage/delta",
+      "item/approval/request", "item/commandExecution/requestApproval",
+      "item/fileChange/requestApproval", "item/tool/requestUserInput", "item/tool/call"
+    )
+
+  class logMethod: method :: Object -> String =>
+    LogSafe word: method known: self knownMethods
+
+  /// A received line, as its method (or what else it is) and size.
+  class logLine: line :: Binary message: msg :: Dictionary | Nil -> String =>
+    label := msg match: [
+      nil -> "non-object";
+      #{"method" => method} -> "method=" ++ (self logMethod: method);
+      _ -> "response"
+    ]
+    LogSafe line: label bytes: line
+
   // --- Subprocess launch ---
 
   /// The shell that runs the configured command line: `cmd` on Windows,
@@ -219,11 +255,12 @@ typed Actor subclass: CodexClient
     ]
       on: Error
       do: [:e |
-        Logger error: "codex launch failed" metadata: #{"error" => e message}
+        // The message is not logged: it may repeat the arguments or environment.
+        Logger error: "codex launch failed"
         ^Result error: (CodexError notFound: e message)
       ]
     procResult isError ifTrue: [
-      Logger error: "codex launch error" metadata: #{"error" => procResult error displayString}
+      Logger error: "codex launch error"
       ^Result error: (CodexError notFound: procResult error displayString)
     ]
     self.proc := procResult unwrap
@@ -276,10 +313,8 @@ typed Actor subclass: CodexClient
       ]
       ^self readUntilResponse: expectedId deadline: deadline
     ]
-    // BT-4172: readLine: answers bytes; convert for the log.
-    Logger debug: "codex << " ++ line asStringUnchecked
-
     parsedMsg := CodexClient decodeObject: line
+    Logger debug: "codex << " ++ (CodexClient logLine: line message: parsedMsg)
     parsedMsg isNil ifTrue: [
       Logger debug: "codex non-object line, skipping"
       ^self readUntilResponse: expectedId deadline: deadline
@@ -287,7 +322,7 @@ typed Actor subclass: CodexClient
     #{?"id" => msgId, ?"method" => method} := parsedMsg
     msgId == expectedId ifTrue: [^Result ok: parsedMsg]
     // Notification or different response — emit as event
-    Logger debug: "codex event: " ++ (method ifNil: ["?"]) displayString
+    Logger debug: "codex event: " ++ (CodexClient logMethod: method)
     self emitEvent: parsedMsg
     self readUntilResponse: expectedId deadline: deadline
 
@@ -295,9 +330,7 @@ typed Actor subclass: CodexClient
 
   /// Launches the subprocess and performs the initialize/thread-start handshake.
   startSession -> Result(Dictionary, AgentError) =>
-    Logger
-      info: "codex session starting"
-      metadata: #{"workspace" => self.workspacePath, "command" => self.command}
+    Logger info: "codex session starting" metadata: #{"workspace" => self.workspacePath}
 
     launchResult := self launch
     launchResult isError ifTrue: [^launchResult]
@@ -339,7 +372,7 @@ typed Actor subclass: CodexClient
       tid := thread at: "id" ifAbsent: [nil]
       self.threadId := tid
       self.transcript := thread at: "path" ifAbsent: [nil]
-      Logger info: "codex session ready" metadata: #{"threadId" => tid displayString}
+      Logger info: "codex session ready" metadata: #{"threadId" => (LogSafe id: tid)}
       #{"threadId" => tid}
     ]
 
@@ -374,7 +407,7 @@ typed Actor subclass: CodexClient
       turnResult := CodexClient objectOr: (turnData at: "result" ifAbsent: [nil])
       turn := CodexClient objectOr: (turnResult at: "turn" ifAbsent: [nil])
       tuid := turn at: "id" ifAbsent: [nil]
-      Logger info: "codex turn started" metadata: #{"turnId" => tuid displayString}
+      Logger info: "codex turn started" metadata: #{"turnId" => (LogSafe id: tuid)}
       #{"turnId" => tuid}
     ]
 
@@ -394,10 +427,8 @@ typed Actor subclass: CodexClient
       ]
       ^nil  // No data yet, caller should retry
     ]
-    // BT-4172: readLine: answers bytes; convert for the log.
-    Logger debug: "codex << " ++ line asStringUnchecked
-
     msg := CodexClient decodeObject: line
+    Logger debug: "codex << " ++ (CodexClient logLine: line message: msg)
     msg isNil ifTrue: [
       Logger debug: "codex non-object line, skipping"
       ^nil
@@ -439,7 +470,8 @@ typed Actor subclass: CodexClient
 
   /// Approves the request and continues streaming (nil).
   autoApprove: msg :: Dictionary -> Nil =>
-    Logger debug: "codex auto-approving: " ++ (msg at: "method" ifAbsent: [nil]) displayString
+    Logger debug: "codex auto-approving: "
+      ++ (CodexClient logMethod: (msg at: "method" ifAbsent: [nil]))
     self sendJson: #{"id" => (msg at: "id" ifAbsent: [nil]), "result" => #{"approved" => true}}
     self emitEvent: msg
     nil
@@ -462,7 +494,7 @@ typed Actor subclass: CodexClient
 
   /// Any other message — log method and continue (nil).
   passThrough: msg :: Dictionary method: method :: Object -> Nil =>
-    method isNil ifFalse: [Logger debug: "codex event: " ++ method displayString]
+    method isNil ifFalse: [Logger debug: "codex event: " ++ (CodexClient logMethod: method)]
     self emitEvent: msg
     nil
 

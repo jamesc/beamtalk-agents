@@ -1,0 +1,28 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// PrivateFile — a temporary file only its owner can read, for configuration
+/// that carries secrets and would otherwise go on a command line (where `ps`
+/// shows it). The file sits in its own directory (mode 0700) and has mode 0600.
+Object subclass: PrivateFile
+
+  /// Writes `contents` to a new private file and answers its path.
+  class write: contents :: String -> Result(String, Exception) =>
+    dir := File tempDirectory ++ "/beamtalk-agents-" ++ Uuid v4 asString
+    path := dir ++ "/private.json"
+    written := Result tryDo: [
+      (File mkdir: dir) unwrap
+      // The directory is closed to others before the file exists in it.
+      (Erlang file change_mode: dir mode: 448) unwrap
+      (File writeAll: path contents: contents) unwrap
+      (Erlang file change_mode: path mode: 384) unwrap
+      path
+    ]
+    written isError ifTrue: [self remove: path]
+    written
+
+  /// Deletes a file `write:` made, with its directory. Safe to call twice.
+  class remove: path :: String -> Nil =>
+    File delete: path
+    Erlang file del_dir: (Erlang filename dirname: path)
+    nil

@@ -10,9 +10,9 @@
 /// - `env`: extra environment for the subprocess (resolved secrets). It is
 ///   set on the spawned process, never put on a command line.
 ///
-/// Keep secrets out of `mcpServers` values: ClaudeBackend passes that
-/// configuration to the CLI as an argument, so put the secret in `env` and
-/// reference it as `${NAME}` in the server entry.
+/// Both backends keep `env` and `mcpServers` out of status and crash reports,
+/// and neither puts them on a command line. This value itself does not redact:
+/// printing a SessionOptions shows them.
 ///
 /// `applyTo:` merges the options into a backend config dictionary under the
 /// keys "model", "reasoning", "systemPrompt", "mcpServers" and "env"; unset
