@@ -7,7 +7,12 @@
 /// - `systemPrompt`: the worker's Markdown body (nil = none).
 /// - `mcpServers`: MCP servers by name; each value is the server's
 ///   configuration object (`command`/`args`/`env` or `url`).
-/// - `env`: extra environment for the subprocess (resolved secrets).
+/// - `env`: extra environment for the subprocess (resolved secrets). It is
+///   set on the spawned process, never put on a command line.
+///
+/// Keep secrets out of `mcpServers` values: ClaudeBackend passes that
+/// configuration to the CLI as an argument, so put the secret in `env` and
+/// reference it as `${NAME}` in the server entry.
 ///
 /// `applyTo:` merges the options into a backend config dictionary under the
 /// keys "model", "reasoning", "systemPrompt", "mcpServers" and "env"; unset
@@ -19,22 +24,6 @@ typed Value subclass: SessionOptions
   field: systemPrompt :: String | Nil = nil
   field: mcpServers :: Dictionary = #{}
   field: env :: Dictionary = #{}
-
-  /// Raises a structured `argument_error` unless every key of `env` is a
-  /// plain variable name (`[A-Za-z_][A-Za-z0-9_]*`). A name cannot be
-  /// shell-quoted, so backends that build a command line check it first.
-  class validateEnv: env :: Dictionary -> Dictionary =>
-    env keys do: [:key |
-      (key matchesRegex: "^[A-Za-z_][A-Za-z0-9_]*$") ifFalse: [
-        Exception
-          signalKind: #argument_error
-          class: #SessionOptions
-          selector: #validateEnv:
-          hint: "invalid environment variable name """ ++ key displayString
-            ++ """; use letters, digits and underscores, not starting with a digit"
-      ]
-    ]
-    env
 
   /// `config` with these options added.
   applyTo: config :: Dictionary -> Dictionary =>

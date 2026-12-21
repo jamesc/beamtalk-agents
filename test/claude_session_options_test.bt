@@ -56,24 +56,37 @@ TestCase subclass: ClaudeSessionOptionsTest
     self assert: (empty at: #mcpServers) equals: #{}
     self assert: (empty at: #model) equals: nil
 
-  testSpawnShapeWithoutEnvIsUnchanged =>
-    self
-      assert: (ClaudeBackend spawnShape: "claude" args: #("--verbose") env: #{})
-      equals: {"claude", #("--verbose")}
+  testEnvReachesTheSubprocessEnvironmentNotItsArguments =>
+    // A fake `claude` (a POSIX shell script) echoes its environment variable
+    // and its argv; the env is POSIX-only to script, so skip on Windows.
+    {family, _} := Erlang os type
+    family =:= #win32 ifTrue: [^nil]
+    dir := (File absolutePath: "target/bt-test-tmp/claude-env") unwrap
+    script := dir ++ "/fake.sh"
+    File deleteAll: dir
+    File mkdirAll: dir
+    File
+      writeAll: script
+      contents: "#!/bin/sh\necho ""env=$SECRET_X argv=$*"" > ""$(dirname ""$0"")/out.txt""\n"
+    Erlang file change_mode: script mode: 493
+    backend := ClaudeBackend
+      start: dir
+      config: #{"command" => script, "env" => #{"SECRET_X" => "s3cret"}}
+      onEvent: nil
+    // The fake exits at once, so startSession fails with the exit; the file is written first.
+    backend startSession
+    line := (File readAll: dir ++ "/out.txt") unwrap
+    self assert: (line startsWith: "env=s3cret argv=")
+    self deny: (line includesSubstring: "argv=s3cret")
+    self deny: (line includesSubstring: "--permission-prompt-tool s3cret")
+    self assert: backend stop equals: #ok
 
-  testSpawnShapeWithEnvGoesThroughEnv =>
-    self
-      assert: (ClaudeBackend
-        spawnShape: "claude"
-        args: #("--verbose")
-        env: #{"B" => "2", "A" => "1"}
-      )
-      equals: {"env", #("A=1", "B=2", "claude", "--verbose")}
-
-  testSpawnShapeRejectsBadEnvNames =>
-    self
-      should: [ClaudeBackend spawnShape: "claude" args: #() env: #{"A=B" => "x"}]
-      raise: #argument_error
+  testTranscriptPathHonoursSessionEnv =>
+    path := ClaudeBackend
+      transcriptPath: "sid"
+      workspace: "/w/p"
+      env: #{"CLAUDE_CONFIG_DIR" => "/tenant/cfg"}
+    self assert: path equals: "/tenant/cfg/projects/-w-p/sid.jsonl"
 
   testSessionResultBeforeAnySession =>
     backend := ClaudeBackend start: "/tmp" config: #{} onEvent: nil

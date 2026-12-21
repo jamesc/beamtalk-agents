@@ -45,22 +45,6 @@ TestCase subclass: CodexSessionOptionsTest
       cwd: "/w"
     self assert: (params at: "model") equals: "gpt-5"
 
-  testEnvIsExportedBeforeTheCommand =>
-    self
-      assert: (CodexClient commandLine: "codex app-server" env: #{})
-      equals: "codex app-server"
-    self
-      assert: (CodexClient commandLine: "codex app-server" env: #{"B" => "2", "A" => "x y"})
-      equals: "export A='x y' B='2'; codex app-server"
-
-  testEnvNameWithShellMetacharactersIsRejected =>
-    self
-      should: [CodexClient commandLine: "codex app-server" env: #{"A; touch /tmp/pwned" => "x"}]
-      raise: #argument_error
-
-  testShellQuoteEscapesSingleQuotes =>
-    self assert: (CodexClient shellQuote: "it's") equals: "'it'\\''s'"
-
   testSettingsCarryOptionsAndDefaults =>
     settings := CodexClient settingsFrom: #{"model" => "m", "reasoning" => "low", "env" => nil}
     self assert: (settings at: #model) equals: "m"

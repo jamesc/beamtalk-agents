@@ -35,7 +35,7 @@
 /// "resumeSessionId"; plus the per-session options of SessionOptions:
 /// "model" (`--model`), "reasoning" (`--effort`), "systemPrompt"
 /// (`--append-system-prompt`), "mcpServers" (`--mcp-config` JSON) and "env"
-/// (extra subprocess environment, applied through `env`).
+/// (extra subprocess environment, set on the spawned process, never in argv).
 typed Actor subclass: ClaudeBackend
   late state: proc :: Subprocess
   state: workspacePath :: String
@@ -124,16 +124,6 @@ typed Actor subclass: ClaudeBackend
       ifFalse: [args := args ++ #("--mcp-config", (Json generate: #{"mcpServers" => servers}))]
     args
 
-  /// The program and argv that launch `command` with `args` under the extra
-  /// environment `env`: unchanged without env, else through `env K=V ...`
-  /// (the POSIX `env` utility, so per-session `env` is POSIX-only here).
-  /// Names are validated, so a name cannot smuggle in an `=` or an option.
-  class spawnShape: command :: String args: args :: List(String) env: env :: Dictionary -> Tuple =>
-    env isEmpty ifTrue: [^{command, args}]
-    SessionOptions validateEnv: env
-    pairs := env keys sort collect: [:k | k ++ "=" ++ (env at: k)]
-    {"env", pairs ++ #(command) ++ args}
-
   /// Pure permission decision: deny wins over everything, an explicit
   /// allow-list beats the mode, `bypassPermissions` allows the rest,
   /// and anything left is denied (safe default — denials feed back to
@@ -210,10 +200,13 @@ typed Actor subclass: ClaudeBackend
   /// Where the CLI writes this session's transcript: under
   /// `$CLAUDE_CONFIG_DIR` (default `~/.claude`), in `projects/<cwd with
   /// `/` and `.` as `-`>/<session id>.jsonl`.
-  class transcriptPath: sessionId :: String workspace: workspace :: String -> String =>
-    configDir := (Erlang os getenv: "CLAUDE_CONFIG_DIR") match: [
+  class transcriptPath: sessionId :: String
+      workspace: workspace :: String
+      env: env :: Dictionary -> String =>
+    configDir := (env at: "CLAUDE_CONFIG_DIR" ifAbsent: [Erlang os getenv: "CLAUDE_CONFIG_DIR"]
+    ) match: [
       d :: String -> d;
-      _ -> ((Erlang os getenv: "HOME") match: [
+      _ -> ((env at: "HOME" ifAbsent: [Erlang os getenv: "HOME"]) match: [
         h :: String -> (h ++ "/.claude");
         _ -> ".claude"
       ]
@@ -235,8 +228,7 @@ typed Actor subclass: ClaudeBackend
         "mcpServers" => self.mcpServers
       }
       resumeSessionId: self.resumeSessionId
-    {program, programArgs} := ClaudeBackend spawnShape: self.command args: args env: self.env
-    procResult := [Subprocess open: program args: programArgs dir: self.workspacePath]
+    procResult := [Subprocess open: self.command args: args env: self.env dir: self.workspacePath]
       on: Error
       do: [:e |
         Logger error: "claude launch failed" metadata: #{"error" => e message}
@@ -493,7 +485,8 @@ typed Actor subclass: ClaudeBackend
   /// Backend-neutral summary of the session so far (AgentBackend seam).
   sessionResult -> SessionResult =>
     transcript := self.sessionId match: [
-      sid :: String -> (ClaudeBackend transcriptPath: sid workspace: self.workspacePath);
+      sid :: String ->
+        (ClaudeBackend transcriptPath: sid workspace: self.workspacePath env: self.env);
       _ -> nil
     ]
     SessionResult sessionId: self.sessionId usage: self.usage transcript: transcript

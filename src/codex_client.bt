@@ -12,8 +12,8 @@
 /// "command" (default "codex app-server"), "readTimeoutMs" (default
 /// 5000), plus the per-session options of SessionOptions: "model",
 /// "reasoning" (turn `effort`), "systemPrompt" (`developerInstructions`),
-/// "mcpServers" (`config.mcp_servers`) and "env" (exported in the shell
-/// line that launches the app-server).
+/// "mcpServers" (`config.mcp_servers`) and "env" (set on the
+/// app-server process, never put on its command line).
 typed Actor subclass: CodexClient
   late state: proc :: Subprocess
   state: nextId :: Integer
@@ -62,18 +62,6 @@ typed Actor subclass: CodexClient
       #mcpServers => (mcpServers ifNil: [#{}]),
       #env => (env ifNil: [#{}])
     }
-
-  /// `value` single-quoted for a POSIX shell.
-  class shellQuote: value :: String -> String =>
-    "'" ++ (value replaceAll: "'" with: "'\\''") ++ "'"
-
-  /// The shell line that runs `command` with `env` exported first
-  /// (unchanged when `env` is empty).
-  class commandLine: command :: String env: env :: Dictionary -> String =>
-    env isEmpty ifTrue: [^command]
-    SessionOptions validateEnv: env
-    assigns := env keys sort collect: [:k | k ++ "=" ++ (self shellQuote: (env at: k))]
-    "export " ++ (assigns join: " ") ++ "; " ++ command
 
   /// `thread/start` params for a workspace and the per-session options.
   class threadStartParams: settings :: Dictionary cwd: cwd :: String -> Dictionary =>
@@ -225,7 +213,8 @@ typed Actor subclass: CodexClient
     procResult := [
       Subprocess
         open: CodexClient shellProgram
-        args: (CodexClient shellArgs: (CodexClient commandLine: self.command env: self.env))
+        args: (CodexClient shellArgs: self.command)
+        env: self.env
         dir: self.workspacePath
     ]
       on: Error
