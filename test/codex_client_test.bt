@@ -175,6 +175,81 @@ TestCase subclass: CodexClientTest
     File deleteAll: dir
     self assert: response isOk
 
+  testSessionAndTurnRunAgainstAFakeAppServer =>
+    dir := (File absolutePath: "target/bt-test-tmp/codex-session") unwrap
+    script := self fakeAppServerIn: dir
+    client := CodexClient
+      start: dir
+      config: #{"command" => script, "model" => "m1", "reasoning" => "high"}
+      onEvent: nil
+    self assert: client startSession unwrap equals: #{"threadId" => "thread-1"}
+    turn := client startTurn: "thread-1" prompt: "do it" title: "T"
+    self assert: turn unwrap equals: #{"turnId" => "turn-1"}
+    outcome := nil
+    steps := 0
+    [outcome isNil and: [steps < 30]] whileTrue: [
+      outcome := client streamStep
+      steps := steps + 1
+    ]
+    self assert: (outcome unwrap at: "status") equals: "completed"
+    // The fake records each request before answering it.
+    requests := ((File readAll: dir ++ "/stdin.txt") unwrap splitOn: "\n")
+      select: [:line | line isEmpty not]
+    sent := requests collect: [:line | (Json parse: line) unwrap]
+    self
+      assert: (sent collect: [:m | m at: "method"])
+      equals: #("initialize", "initialized", "thread/start", "turn/start")
+    self
+      assert: ((sent at: 3) at: "params")
+      equals: #{"cwd" => dir, "model" => "m1"}
+    turnParams := (sent at: 4) at: "params"
+    self assert: (turnParams at: "threadId") equals: "thread-1"
+    self assert: (turnParams at: "effort") equals: "high"
+    client stop
+    File deleteAll: dir
+
+  /// Writes a fake app-server into `dir` (created fresh): it records each stdin
+  /// line in `stdin.txt`, then answers the request it holds. Answers the path to
+  /// execute.
+  fakeAppServerIn: dir :: String -> String =>
+    File deleteAll: dir
+    File mkdirAll: dir
+    thread := Json generate: #{"id" => 2, "result" => #{"thread" => #{"id" => "thread-1"}}}
+    turn := Json generate: #{"id" => 3, "result" => #{"turn" => #{"id" => "turn-1"}}}
+    done := Json generate: #{"method" => "turn/completed", "params" => #{}}
+    File
+      writeAll: dir ++ "/initialize.json"
+      contents: (Json generate: #{"id" => 1, "result" => #{}}) ++ "\n"
+    File
+      writeAll: dir ++ "/thread.json"
+      contents: thread ++ "\n"
+    File
+      writeAll: dir ++ "/turn.json"
+      contents: turn ++ "\n" ++ done ++ "\n"
+    source := "#!/usr/bin/env escript\n"
+      ++ "main(_) -> serve(filename:dirname(escript:script_name())).\n\n" ++ "serve(Dir) ->\n"
+      ++ "    case io:get_line('') of\n" ++ "        eof -> ok;\n" ++ "        \{error, _} -> ok;\n"
+      ++ "        Line ->\n"
+      ++ "            ok = file:write_file(filename:join(Dir, ""stdin.txt""), Line, [append]),\n"
+      ++ "            answer(Dir, Line, [\{""initialize"", ""initialize.json""},\n"
+      ++ "                \{""thread/start"", ""thread.json""}, \{""turn/start"", ""turn.json""}]),\n"
+      ++ "            serve(Dir)\n" ++ "    end.\n\n" ++ "answer(_, _, []) -> ok;\n"
+      ++ "answer(Dir, Line, [\{Method, File} | Rest]) ->\n"
+      ++ "    case string:find(Line, ""\\""method\\"":\\"""" ++ Method ++ ""\\"""") of\n"
+      ++ "        nomatch -> answer(Dir, Line, Rest);\n" ++ "        _ ->\n"
+      ++ "            \{ok, Reply} = file:read_file(filename:join(Dir, File)),\n"
+      ++ "            io:put_chars(Reply)\n" ++ "    end.\n"
+    File writeAll: dir ++ "/fake.es" contents: source
+    self isWindows
+      ifTrue: [
+        File writeAll: dir ++ "/fake.cmd" contents: "@echo off\r\nescript ""%~dp0fake.es"" %*\r\n"
+        dir ++ "/fake.cmd"
+      ]
+      ifFalse: [
+        Erlang file change_mode: dir ++ "/fake.es" mode: 493
+        dir ++ "/fake.es"
+      ]
+
   // --- Portable fake `claude` / `codex` process ---
   // An escript runs wherever the BEAM does. On Unix the escript is itself the
   // executable (`#!/usr/bin/env escript`, mode 755); on Windows a `.cmd`
