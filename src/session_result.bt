@@ -1,11 +1,31 @@
 // Copyright 2026 James Casey
 // SPDX-License-Identifier: Apache-2.0
 
+/// What `SessionResult usage` covers.
+///
+/// - `#turn`: the latest turn alone.
+/// - `#session`: the session so far, with the turns before the latest.
+/// - `#unknown`: the backend hasn't said.
+type AgentUsageScope = #turn | #session | #unknown
+
 /// SessionResult — backend-neutral summary of a session, the same shape for
 /// every backend: the session id (for resume), the latest token usage the backend
-/// reported (`{"input", "output", "total"}`; Codex: the thread total, Claude: the
-/// last `result` message's usage), and a reference to the transcript
-/// (a file path, or nil when the backend exposes none).
+/// reported, and a reference to the transcript (a file path, or nil when the
+/// backend exposes none).
+///
+/// `usage` is `{"input", "output", "total"}`, and `usageScope` says what it
+/// covers:
+/// - Claude (`#turn`): the latest turn's main agent. Subagents are left out, and
+///   so is cached input: `input` is what was neither read from nor written to
+///   the cache, and `total` is `input` plus `output`.
+/// - Codex (`#session`): the thread's running total, as the app-server gives it.
+///
+/// `sessionUsage` is nil, or the session's running totals with all that `usage`
+/// leaves out: `{"input", "output", "cacheRead", "cacheCreation", "total"}`, the
+/// last being the sum of the other four. ClaudeBackend takes it from the
+/// `modelUsage` of a `result`, summed over the models: subagents and both kinds
+/// of cached input are in it. It is nil until a `result` has reported tokens.
+/// CodexClient leaves it nil, since its `usage` is already a running total.
 ///
 /// `text` answers the message the latest turn ended with (Claude: the `result`
 /// of the turn; Codex: its last `agentMessage`): nil until a turn has
@@ -23,6 +43,8 @@ typed Value subclass: SessionResult
   field: usage :: Dictionary = #{"input" => 0, "output" => 0, "total" => 0}
   field: transcript :: String | Nil = nil
   field: textBlock :: Block(String) | Nil = nil
+  field: usageScope :: AgentUsageScope = #unknown
+  field: sessionUsage :: Dictionary | Nil = nil
 
   /// A result without a text.
   class sessionId: sessionId :: String | Nil

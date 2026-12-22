@@ -320,6 +320,10 @@ typed Actor subclass: CodexClient
   class turnOf: msg :: Dictionary -> Dictionary =>
     self objectOr: ((self paramsOf: msg) at: "turn" ifAbsent: [nil])
 
+  /// What `sessionResult usage` covers: the app-server's `tokenUsage.total` is
+  /// the thread's running total.
+  class usageScope -> AgentUsageScope => #session
+
   /// The session settings held by this client, as `threadStartParams:` reads them.
   settings -> Dictionary =>
     #{
@@ -750,4 +754,4 @@ typed Actor subclass: CodexClient
   /// The transcript is the rollout file the app-server reports for the thread.
   sessionResult -> SessionResult =>
     result := SessionResult sessionId: self.threadId usage: self.usage transcript: self.transcript
-    result withText: self.lastMessage
+    result withText: self.lastMessage |> withUsageScope: CodexClient usageScope

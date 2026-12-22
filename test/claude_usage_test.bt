@@ -1,0 +1,134 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// What the token figures of a session cover.
+//
+// `fixtures/claude_two_turns.jsonl` is the output of claude 2.1.355 for a
+// session of two turns, the first of which ran a subagent on another model.
+// The CLI talked to a stand-in API server that made up the counts (call n
+// costs n*10 input, n output, n*100 cache creation, n*1000 cache read), so the
+// shape is the CLI's own but no model or account was involved. Calls 1 and 3
+// are the first turn's main agent, call 2 its subagent, call 4 the second turn.
+
+TestCase subclass: ClaudeUsageTest
+
+  /// The recorded lines, a list for each turn (each ends with its `result`).
+  recordedTurns -> List(List(Dictionary)) =>
+    lines := ((File readAll: "test/fixtures/claude_two_turns.jsonl") unwrap splitOn: "\n")
+      reject: [:l | l isEmpty]
+    turns := #()
+    turn := #()
+    lines do: [:line |
+      msg := (CliText json: line) unwrap
+      turn := turn add: msg
+      (msg at: "type") =:= "result" ifTrue: [
+        turns := turns add: turn
+        turn := #()
+      ]
+    ]
+    turns
+
+  play: turn :: List(Dictionary) into: backend :: ClaudeBackend -> Object =>
+    turn do: [:msg | backend handleMessage: msg]
+
+  resultWith: modelUsage :: Object -> Dictionary =>
+    #{"type" => "result", "modelUsage" => modelUsage}
+
+  testTwoTurnsReportEachTurnAndTheRunningSessionTotal =>
+    backend := ClaudeBackend start: "/tmp" config: #{} onEvent: nil
+    turns := self recordedTurns
+    self assert: turns size equals: 2
+
+    self play: turns first into: backend
+    one := backend sessionResult
+    // The turn's main agent alone, without cached input.
+    self
+      assert: one usage
+      equals: #{"input" => 40, "output" => 4, "total" => 44}
+    // The session so far, with the subagent's call and the cached input.
+    self
+      assert: one sessionUsage
+      equals: #{
+        "input" => 60,
+        "output" => 6,
+        "cacheRead" => 6000,
+        "cacheCreation" => 600,
+        "total" => 6666
+      }
+
+    self play: turns last into: backend
+    two := backend sessionResult
+    self
+      assert: two usage
+      equals: #{"input" => 40, "output" => 4, "total" => 44}
+    self
+      assert: two sessionUsage
+      equals: #{
+        "input" => 100,
+        "output" => 10,
+        "cacheRead" => 10000,
+        "cacheCreation" => 1000,
+        "total" => 11110
+      }
+    self
+      assert: backend stop
+      equals: #ok
+
+  testEachBackendSaysWhatItsUsageCovers =>
+    self assert: ClaudeBackend usageScope equals: #turn
+    self assert: CodexClient usageScope equals: #session
+    claude := ClaudeBackend start: "/tmp" config: #{} onEvent: nil
+    self assert: claude sessionResult usageScope equals: #turn
+    self assert: claude stop equals: #ok
+    codex := CodexClient start: "/tmp" config: #{} onEvent: nil
+    self assert: codex sessionResult usageScope equals: #session
+    self assert: codex sessionResult sessionUsage equals: nil
+    self assert: codex stop equals: #ok
+
+  testAResultNobodyHasLabelledIsUnknown =>
+    result := SessionResult sessionId: nil usage: #{} transcript: nil
+    self assert: result usageScope equals: #unknown
+    self assert: result sessionUsage equals: nil
+
+  testSessionUsageIsNilUntilAResultHasIt =>
+    backend := ClaudeBackend start: "/tmp" config: #{} onEvent: nil
+    self assert: backend sessionResult sessionUsage equals: nil
+    backend handleMessage: #{"type" => "result", "usage" => #{"input_tokens" => 1}}
+    self assert: backend sessionResult sessionUsage equals: nil
+    // Only a `result` carries the session's totals.
+    backend handleMessage: #{"type" => "assistant", "modelUsage" => #{"m" => #{"inputTokens" => 1}}}
+    self assert: backend sessionResult sessionUsage equals: nil
+    self assert: backend stop equals: #ok
+
+  testAReportWithoutTokensKeepsTheLastTotals =>
+    // A crashed turn may report its cost fields empty or zeroed.
+    backend := ClaudeBackend start: "/tmp" config: #{} onEvent: nil
+    backend handleMessage: (self resultWith: #{"m" => #{"inputTokens" => 7}})
+    known := backend sessionResult sessionUsage
+    #(nil, "nonsense", #{}, #{"m" => #{"inputTokens" => 0, "outputTokens" => nil}}) do: [:empty |
+      backend handleMessage: (self resultWith: empty)
+      self assert: backend sessionResult sessionUsage equals: known
+    ]
+    self assert: backend stop equals: #ok
+
+  testModelUsageCountsThatAreMissingOrNotNumbersAreZero =>
+    usage := ClaudeBackend extractSessionUsage: (self resultWith: #{
+      "a" => #{"inputTokens" => 3, "outputTokens" => nil, "cacheReadInputTokens" => "9"},
+      "b" => nil,
+      "c" => #{"cacheCreationInputTokens" => 5}
+    }
+    )
+    self
+      assert: usage
+      equals: #{"input" => 3, "output" => 0, "cacheRead" => 0, "cacheCreation" => 5, "total" => 8}
+
+  testAFailedTurnStillUpdatesTheSessionTotals =>
+    backend := ClaudeBackend start: "/tmp" config: #{} onEvent: nil
+    backend handleMessage: #{
+      "type" => "result",
+      "subtype" => "error_max_turns",
+      "is_error" => true,
+      "modelUsage" => #{"m" => #{"inputTokens" => 2, "outputTokens" => 3}}
+    }
+    self assert: (backend sessionResult sessionUsage at: "total") equals: 5
+    self assert: backend stop equals: #ok
