@@ -9,14 +9,19 @@
 ///
 /// Failures: a `turn/completed` whose `turn.status` is "failed" or
 /// "interrupted" is an error, as is a JSON-RPC error answer to a request.
-/// Resume is not supported: "resumeSessionId" is ignored and `startSession`
-/// answers the new thread's id, so a caller that asked to resume sees an id it
-/// did not ask for.
+///
+/// Resume (as answered by codex 0.179.0): with "resumeSessionId", `startSession`
+/// sends `thread/resume` instead of `thread/start`, and never starts a new
+/// thread in its place. A thread the app-server has no rollout for (one that
+/// never ran a turn included) or a malformed id is a CodexError of kind
+/// "unknown_session"; an app-server without `thread/resume` is
+/// "resume_unsupported". The server names the thread in its answer, so both a
+/// started and a resumed session are confirmed.
 ///
 /// Config is a plain Dictionary (no host-app config coupling, so this
-/// file moves between packages unchanged). Keys, both optional:
+/// file moves between packages unchanged). Keys, all optional:
 /// "command" (default "codex app-server"), "readTimeoutMs" (default
-/// 5000), plus the per-session options of SessionOptions: "model",
+/// 5000), "resumeSessionId", plus the per-session options of SessionOptions: "model",
 /// "reasoning" (turn `effort`), "systemPrompt" (`developerInstructions`),
 /// "mcpServers" (`config.mcp_servers`) and "env" (set on the
 /// app-server process, never put on its command line).
@@ -31,6 +36,7 @@ typed Actor subclass: CodexClient
   state: command :: String = "codex app-server"
   state: readTimeoutMs :: Integer = 5000
   state: onEvent :: Block(Dictionary, Object) | Nil = nil
+  state: resumeSessionId :: String | Nil = nil
   state: model :: String | Nil = nil
   state: reasoning :: String | Nil = nil
   state: systemPrompt :: String | Nil = nil
@@ -66,6 +72,7 @@ typed Actor subclass: CodexClient
     #{
       ?"command" => command,
       ?"readTimeoutMs" => readTimeoutMs,
+      ?"resumeSessionId" => resumeSessionId,
       ?"model" => model,
       ?"reasoning" => reasoning,
       ?"systemPrompt" => systemPrompt,
@@ -75,6 +82,7 @@ typed Actor subclass: CodexClient
     #{
       #command => (command ifNil: ["codex app-server"]),
       #readTimeoutMs => (readTimeoutMs ifNil: [5000]),
+      #resumeSessionId => resumeSessionId,
       #model => model,
       #reasoning => reasoning,
       #systemPrompt => systemPrompt,
@@ -92,6 +100,24 @@ typed Actor subclass: CodexClient
     servers :: Dictionary := settings at: #mcpServers ifAbsent: [#{}]
     servers isEmpty ifFalse: [params := params at: "config" put: #{"mcp_servers" => servers}]
     params
+
+  /// `thread/resume` params: the thread, and what `thread/start` would set.
+  /// The thread's past turns are not asked for.
+  class threadResumeParams: settings :: Dictionary
+      threadId: threadId :: String
+      cwd: cwd :: String -> Dictionary =>
+    params := self threadStartParams: settings cwd: cwd
+    params at: "threadId" put: threadId |> at: "excludeTurns" put: true
+
+  /// Is this `thread/resume` error about a thread that can't be found?
+  class isUnknownThread: text :: String -> Boolean =>
+    (text includesSubstring: "no rollout found for thread id")
+      or: [text includesSubstring: "invalid session id"]
+
+  /// Is this `thread/resume` error from a server that has no such method?
+  class isUnsupportedResume: text :: String -> Boolean =>
+    (text includesSubstring: "unknown variant `thread/resume`")
+      or: [text includesSubstring: "Method not found"]
 
   /// `turn/start` params for a prompt, adding the reasoning `effort` and the
   /// session's `model` when set.
@@ -228,6 +254,11 @@ typed Actor subclass: CodexClient
   class shellArgs: command :: String -> List(String) =>
     {family, _} := Erlang os type
     family =:= #win32 ifTrue: [#("/c", command)] ifFalse: [#("-lc", command)]
+
+  /// `result.thread` of a response; missing or null reads as `{}`.
+  class threadOf: response :: Dictionary -> Dictionary =>
+    result := self objectOr: (response at: "result" ifAbsent: [nil])
+    self objectOr: (result at: "thread" ifAbsent: [nil])
 
   /// `params.turn` of a message; missing or null reads as `{}`.
   class turnOf: msg :: Dictionary -> Dictionary =>
@@ -384,27 +415,61 @@ typed Actor subclass: CodexClient
     // Step 2: initialized notification
     self sendNotification: "initialized" params: #{}
 
-    // Step 3: thread/start request
+    // Step 3: open the thread
+    resumeId := self.resumeSessionId
+    resumeId isNil ifTrue: [self startThread] ifFalse: [self resumeThread: resumeId]
+
+  startThread -> Result(Dictionary, AgentError) =>
     threadReqId := self
       sendRequest: "thread/start"
       params: (CodexClient threadStartParams: self settings cwd: self.workspacePath)
-    threadResp := self readResponse: threadReqId timeout: readTimeout
+    threadResp := self readResponse: threadReqId timeout: self.readTimeoutMs
     threadResp isError ifTrue: [
       Logger error: "codex thread/start failed" metadata: #{"error" => threadResp error kind}
       self stopProcess
       ^Result error: (CodexError startupFailed: "thread/start" detail: threadResp error)
     ]
-
-    // Extract thread ID from response
     threadResp map: [:threadData |
-      threadResult := CodexClient objectOr: (threadData at: "result" ifAbsent: [nil])
-      thread := CodexClient objectOr: (threadResult at: "thread" ifAbsent: [nil])
+      thread := CodexClient threadOf: threadData
       tid := thread at: "id" ifAbsent: [nil]
       self.threadId := tid
       self.transcript := thread at: "path" ifAbsent: [nil]
       Logger info: "codex session ready" metadata: #{"threadId" => (LogSafe id: tid)}
       #{"threadId" => tid, "confirmed" => true}
     ]
+
+  resumeThread: resumeId :: String -> Result(Dictionary, AgentError) =>
+    requestId := self
+      sendRequest: "thread/resume"
+      params: (CodexClient
+        threadResumeParams: self settings
+        threadId: resumeId
+        cwd: self.workspacePath
+      )
+    response := self readResponse: requestId timeout: self.readTimeoutMs
+    response isError ifTrue: [^self resumeFailed: response error]
+    thread := CodexClient threadOf: response unwrap
+    tid := thread at: "id" ifAbsent: [nil]
+    tid isNil ifTrue: [^self resumeFailed: (CodexError requestFailed: "the answer names no thread")]
+    self.threadId := tid
+    self.transcript := thread at: "path" ifAbsent: [nil]
+    tid =/= resumeId ifTrue: [Logger warn: "codex resumed under a different thread id"]
+    Logger info: "codex session resumed" metadata: #{"threadId" => (LogSafe id: tid)}
+    Result ok: #{"threadId" => tid, "confirmed" => true}
+
+  /// Stops the app-server and answers why the thread could not be resumed.
+  resumeFailed: error :: CodexError -> Result(Dictionary, CodexError) =>
+    Logger error: "codex thread/resume failed" metadata: #{"error" => error kind}
+    self stopProcess
+    // What the app-server answered; the other errors' details match neither.
+    text := error detail match: [
+      s :: String -> s;
+      _ -> ""
+    ]
+    (CodexClient isUnknownThread: text) ifTrue: [^Result error: (CodexError unknownSession: text)]
+    (CodexClient isUnsupportedResume: text)
+      ifTrue: [^Result error: (CodexError resumeUnsupported: text)]
+    Result error: (CodexError startupFailed: "thread/resume" detail: error)
 
   // --- Turn management ---
 

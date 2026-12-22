@@ -82,6 +82,47 @@ TestCase subclass: CodexClientIntegrationTest
       ifTrue: [^self pollStreamStep: client deadline: deadline]
     result
 
+  // Needs no model call: the app-server looks for the thread on disk.
+  testResumeOfAnUnknownThreadIsUnknownSession =>
+    self.hasCodex ifFalse: [^self skip: "codex not installed"]
+    config := #{
+      "command" => "codex app-server",
+      "readTimeoutMs" => 30000,
+      "resumeSessionId" => "019a0000-0000-7000-8000-000000000000"
+    }
+    client := CodexClient start: self.tmpDir config: config onEvent: nil
+    opened := client startSession
+    client stop
+    (opened isError and: [opened error displayString includesSubstring: "initialize"])
+      ifTrue: [^self skip: "codex handshake error"]
+    self assert: opened error kind equals: "unknown_session"
+
+  testResumeAfterATurn =>
+    self.hasCodex ifFalse: [^self skip: "codex not installed"]
+    config := #{"command" => "codex app-server", "readTimeoutMs" => 30000}
+    first := CodexClient start: self.tmpDir config: config onEvent: nil
+    opened := first startSession
+    opened isError ifTrue: [
+      first stop
+      ^self skip: "codex session error"
+    ]
+    threadId := opened unwrap at: "threadId"
+    turn := first startTurn: threadId prompt: "Say hello and nothing else." title: "test"
+    turn isError ifTrue: [
+      first stop
+      ^self skip: "codex turn error"
+    ]
+    streamed := self pollStreamStep: first deadline: (DateTime now asTimestamp * 1000) + 60000
+    first stop
+    (streamed isNil or: [streamed isError]) ifTrue: [^self skip: "codex turn error"]
+    second := CodexClient
+      start: self.tmpDir
+      config: (config at: "resumeSessionId" put: threadId)
+      onEvent: nil
+    resumed := second startSession
+    second stop
+    self assert: (self assertOk: resumed) equals: #{"threadId" => threadId, "confirmed" => true}
+
   testLaunchFailsWithBadCommand =>
     self.hasCodex ifFalse: [^self skip: "codex not installed"]
     config := #{"command" => "nonexistent_command_xyz", "readTimeoutMs" => 2000}
