@@ -69,6 +69,7 @@ TestCase subclass: CodexClientTest
     defaults := #{
       #command => "codex app-server",
       #readTimeoutMs => 5000,
+      #resumeSessionId => nil,
       #model => nil,
       #reasoning => nil,
       #systemPrompt => nil,

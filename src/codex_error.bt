@@ -35,6 +35,14 @@ typed AgentError subclass: CodexError
   class requestFailed: detail :: String -> CodexError =>
     self new: #{#kind => "request_failed", #detail => detail}
 
+  /// The app-server has no thread by the id it was asked to resume.
+  class unknownSession: detail :: String -> CodexError =>
+    self new: #{#kind => "unknown_session", #detail => detail}
+
+  /// The app-server can't resume threads at all.
+  class resumeUnsupported: detail :: String -> CodexError =>
+    self new: #{#kind => "resume_unsupported", #detail => detail}
+
   class turnTimeout -> CodexError => self new: #{#kind => "turn_timeout"}
 
   class turnInputRequired: msg :: Dictionary -> CodexError =>

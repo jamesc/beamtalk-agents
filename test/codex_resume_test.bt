@@ -1,0 +1,129 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// Resuming a Codex thread, against a stand-in app-server that answers one
+// request at a time and records what it was sent. The error texts are the ones
+// `codex` 0.179.0 answers.
+
+TestCase subclass: CodexResumeTest
+
+  testResumeSendsThreadResumeAndKeepsTheThread =>
+    client := self codex: "codex-resume" resume: "asked" answering: (self thread: "asked")
+    self assert: client startSession unwrap equals: #{"threadId" => "asked", "confirmed" => true}
+    self assert: client sessionResult sessionId equals: "asked"
+    self assert: client sessionResult transcript equals: "/rollouts/asked.jsonl"
+    sent := self sentBy: "codex-resume"
+    self assert: (sent includesSubstring: "thread/resume")
+    self assert: (sent includesSubstring: """threadId"":""asked""")
+    self assert: (sent includesSubstring: """excludeTurns"":true")
+    self deny: (sent includesSubstring: "thread/start")
+    client stop
+
+  testUnknownThreadIsUnknownSession =>
+    self
+      assertResume: "codex-resume-unknown"
+      refusedWith: "no rollout found for thread id gone"
+      is: "unknown_session"
+
+  testMalformedThreadIdIsUnknownSession =>
+    self
+      assertResume: "codex-resume-malformed"
+      refusedWith: "invalid session id: invalid length: expected length 32"
+      is: "unknown_session"
+
+  testAppServerWithoutResumeSaysSo =>
+    self
+      assertResume: "codex-resume-unsupported"
+      refusedWith: "Invalid request: unknown variant `thread/resume`, expected `thread/start`"
+      is: "resume_unsupported"
+
+  testMethodNotFoundIsUnsupportedToo =>
+    self
+      assertResume: "codex-resume-not-found"
+      refusedWith: "Method not found"
+      is: "resume_unsupported"
+
+  testOtherRefusalFailsStartSession =>
+    self assertResume: "codex-resume-other" refusedWith: "disk is full" is: "startup_failed"
+
+  testResumeAnswerWithoutAThreadFailsStartSession =>
+    client := self codex: "codex-resume-empty" resume: "asked" answering: #{"result" => #{}}
+    opened := client startSession
+    self assert: opened error kind equals: "startup_failed"
+    self assert: client sessionResult sessionId equals: nil
+    client stop
+
+  testWithoutResumeSessionIdStartsAThread =>
+    client := self codex: "codex-fresh" resume: nil answering: (self thread: "new")
+    self assert: (client startSession unwrap at: "threadId") equals: "new"
+    sent := self sentBy: "codex-fresh"
+    self assert: (sent includesSubstring: "thread/start")
+    self deny: (sent includesSubstring: "thread/resume")
+    client stop
+
+  // --- helpers ---
+  assertResume: name :: String refusedWith: text :: String is: kind :: String =>
+    client := self
+      codex: name
+      resume: "gone"
+      answering: #{"error" => #{"code" => -32600, "message" => text}}
+    opened := client startSession
+    self assert: opened error kind equals: kind
+    self assert: (opened error displayString includesSubstring: (text take: 14))
+    self assert: client sessionResult sessionId equals: nil
+    self deny: ((self sentBy: name) includesSubstring: "thread/start")
+    client stop
+
+  thread: id :: String -> Dictionary =>
+    #{"result" => #{"thread" => #{"id" => id, "path" => "/rollouts/" ++ id ++ ".jsonl"}}}
+
+  dirFor: name :: String -> String =>
+    (File absolutePath: "target/bt-test-tmp/" ++ name) unwrap
+
+  /// The requests the stand-in received, as text.
+  sentBy: name :: String -> String =>
+    (File readAll: (self dirFor: name) ++ "/requests.txt") unwrap
+
+  /// A client resuming `id`, over a stand-in that answers `initialize` and then
+  /// the thread request with `answer`.
+  codex: name :: String resume: id :: String | Nil answering: answer :: Dictionary -> CodexClient =>
+    dir := self dirFor: name
+    script := self
+      fakeAppServerIn: dir
+      answering: #(
+        Json generate: #{"id" => 1, "result" => #{}},
+        Json generate: (answer at: "id" put: 2)
+      )
+    CodexClient start: dir config: #{"command" => script, "resumeSessionId" => id} onEvent: nil
+
+  /// An escript (so it runs on Windows too) that answers each request with the
+  /// next line, having written the request to `requests.txt`.
+  fakeAppServerIn: dir :: String answering: lines :: List(String) -> String =>
+    File deleteAll: dir
+    File mkdirAll: dir
+    File
+      writeAll: dir ++ "/lines.txt"
+      contents: (lines inject: "" into: [:acc :l | acc ++ l ++ "\n"])
+    source := "#!/usr/bin/env escript\n" ++ "main(_) ->\n"
+      ++ "    Dir = filename:dirname(escript:script_name()),\n"
+      ++ "    \{ok, Data} = file:read_file(filename:join(Dir, ""lines.txt"")),\n"
+      ++ "    serve(Dir, binary:split(Data, <<""\\n"">>, [global, trim])).\n\n"
+      ++ "serve(Dir, Answers) ->\n" ++ "    case io:get_line('') of\n" ++ "        eof -> ok;\n"
+      ++ "        \{error, _} -> ok;\n" ++ "        Line ->\n"
+      ++ "            ok = file:write_file(filename:join(Dir, ""requests.txt""), Line, [append]),\n"
+      ++ "            case \{string:find(Line, ""\\""id\\"":""), Answers} of\n"
+      ++ "                \{nomatch, _} -> serve(Dir, Answers);\n"
+      ++ "                \{_, []} -> serve(Dir, []);\n"
+      ++ "                \{_, [A | Rest]} -> io:put_chars([A, $\\n]), serve(Dir, Rest)\n"
+      ++ "            end\n" ++ "    end.\n"
+    File writeAll: dir ++ "/fake.es" contents: source
+    {family, _} := Erlang os type
+    family =:= #win32
+      ifTrue: [
+        File writeAll: dir ++ "/fake.cmd" contents: "@echo off\r\nescript ""%~dp0fake.es"" %*\r\n"
+        dir ++ "/fake.cmd"
+      ]
+      ifFalse: [
+        Erlang file change_mode: dir ++ "/fake.es" mode: 493
+        dir ++ "/fake.es"
+      ]
