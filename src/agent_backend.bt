@@ -15,12 +15,13 @@ type TurnResult = Result(Dictionary, AgentError)
 /// declared conformance — and picks the concrete class from config.
 ///
 /// Seam contract (mirrors the CodexClient shapes the runner was built on):
-/// - `startSession` opens the backend and answers `{"threadId" => id}`
-///   (the backend's session handle under one key). A backend whose
-///   handle only exists after the first turn (Claude's init arrives
-///   post-prompt) may answer "" and publish the real id via init
-///   events instead. The handle is not proof the backend has the session:
-///   `sessionResult sessionId` (SessionReporting) is nil until it confirms one.
+/// - `startSession` opens the backend and answers
+///   `{"threadId" => id, "confirmed" => Boolean}`: the session handle, and
+///   whether the backend itself has named that session. Callers must ignore
+///   keys they don't know, and treat a missing "confirmed" as false. A backend
+///   whose handle only exists after the first turn (Claude's init arrives
+///   post-prompt) answers unconfirmed, with "" or the resume id, and publishes
+///   the real id via init events.
 /// - `startTurn:sessionId:prompt:title:` sends one prompt and answers
 ///   turn metadata (title is advisory; backends may ignore it).
 /// - `streamStep` reads the next event: nil means no terminal event yet

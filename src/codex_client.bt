@@ -403,7 +403,7 @@ typed Actor subclass: CodexClient
       self.threadId := tid
       self.transcript := thread at: "path" ifAbsent: [nil]
       Logger info: "codex session ready" metadata: #{"threadId" => (LogSafe id: tid)}
-      #{"threadId" => tid}
+      #{"threadId" => tid, "confirmed" => true}
     ]
 
   // --- Turn management ---
