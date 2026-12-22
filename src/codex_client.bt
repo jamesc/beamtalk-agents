@@ -7,6 +7,11 @@
 ///
 /// Uses helper methods (launch, sendRequest:params:, etc.) for protocol steps.
 ///
+/// Rights: there is no permission policy here. Every turn is sent with the
+/// sandbox policy `dangerFullAccess`, and every approval the app-server asks for
+/// is given, so the agent can do whatever this node's user can. Nothing in the
+/// config narrows that; run it only where that is acceptable.
+///
 /// Failures: a `turn/completed` whose `turn.status` is "failed" or
 /// "interrupted" is an error, as is a JSON-RPC error answer to a request.
 ///

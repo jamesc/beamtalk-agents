@@ -9,7 +9,9 @@
 /// Spawn shape (verified live against claude 2.1.312):
 /// `claude --input-format stream-json --output-format stream-json
 /// --verbose --permission-prompt-tool stdio [--permission-mode MODE]
-/// [--allowedTools a,b] [--disallowedTools c] [--resume SESSION]`.
+/// [--allowedTools a,b] [--disallowedTools c] [--resume SESSION]
+/// [--setting-sources a,b] [--strict-mcp-config] [--plugin-dir DIR]...`
+/// (the last three checked against 2.1.356).
 /// `--permission-prompt-tool stdio` is mandatory: without it, tools that
 /// resolve to "ask" are auto-denied and no prompt ever reaches us.
 ///
@@ -45,16 +47,29 @@
 /// AskUserQuestion needs a human, so it denies and ends the turn with
 /// `turnInputRequired` (mirroring CodexClient).
 ///
-/// Config is a plain Dictionary (no ResolvedConfig coupling, so this file
-/// moves to the `claude` registry package unchanged). Keys, all optional
-/// except through `settingsFrom:` defaults: "command", "permissionMode",
-/// "allowedTools", "disallowedTools", "readTimeoutMs",
-/// "resumeSessionId"; plus the per-session options of SessionOptions:
-/// "model" (`--model`), "reasoning" (`--effort`), "systemPrompt"
-/// (`--append-system-prompt`), "mcpServers" (`--mcp-config`) and "env"
-/// (extra subprocess environment, set on the spawned process, never in argv)
-/// and "cleanEnv" ("env" is then the whole environment; see SessionOptions).
-/// The CLI is started directly, with no shell, so no profile is read on the way.
+/// The CLI asks only about what its own settings don't already decide, and by
+/// default it reads settings from the workspace too. So a workspace can widen
+/// the agent's rights past `allowedTools`: see the README, "What a workspace
+/// can change". "settingSources" (`--setting-sources`; `#()` loads none, which
+/// is not the same as leaving it out), "strictMcpConfig"
+/// (`--strict-mcp-config`) and "pluginDirs" (`--plugin-dir`, once for each)
+/// are there to close that. They are Claude's own, like `allowedTools`, and so
+/// are config keys and not in SessionOptions.
+///
+/// Denials: each tool the control handler denies is emitted as an event of its
+/// own (see `deniedEvent:`), and `permission_denials` in a `result` has every
+/// denial of the turn, those the CLI decided itself included. The session's
+/// secrets are removed from both.
+///
+/// Config is a plain Dictionary (no ResolvedConfig coupling, so this file moves to the `claude`
+/// registry package unchanged). Keys, all optional except through `settingsFrom:` defaults:
+/// "command", "permissionMode", "allowedTools", "disallowedTools", "settingSources",
+/// "strictMcpConfig", "pluginDirs", "readTimeoutMs", "resumeSessionId"; plus the per-session
+/// options of SessionOptions: "model" (`--model`), "reasoning" (`--effort`), "systemPrompt"
+/// (`--append-system-prompt`), "mcpServers" (`--mcp-config`) and "env" (extra subprocess
+/// environment, set on the spawned process, never in argv) and "cleanEnv" ("env" is then the whole
+/// environment; see SessionOptions). The CLI is started directly, with no shell, so no profile is
+/// read on the way.
 ///
 /// Secrets: `env`, `mcpServers` and the agent's last message are redacted from
 /// the actor's status and crash reports; the MCP configuration reaches the CLI as a private file,
@@ -67,6 +82,10 @@ typed Actor subclass: ClaudeBackend
   state: permissionMode :: String = "acceptEdits"
   state: allowedTools :: List(String) = #()
   state: disallowedTools :: List(String) = #()
+  /// Nil leaves `--setting-sources` out; an empty list loads no settings.
+  state: settingSources :: List(String) | Nil = nil
+  state: strictMcpConfig :: Boolean = false
+  state: pluginDirs :: List(String) = #()
   state: readTimeoutMs :: Integer = 5000
   state: onEvent :: Block(Dictionary, Object) | Nil = nil
   state: sessionId :: String | Nil = nil
@@ -92,14 +111,15 @@ typed Actor subclass: ClaudeBackend
   class secretSelectors -> List(Symbol) =>
     #(
       #handleMessage:, #noteControlResponse:, #startSession, #secrets, #streamStep, #emitEvent:,
-      #sendJson:, #noteUnread:
+      #sendJson:, #noteUnread:, #emitDenied:toolUseId:input:, #withDenialsRedacted:
     )
 
   /// Spawns a new ClaudeBackend actor bound to the given workspace directory.
   ///
   /// `onEvent` gets the CLI's events as they are, under "raw". They are agent
   /// output and the CLI's own error texts, so they can hold secrets, the ends
-  /// of a rejected API key included: don't log or show them as they are.
+  /// of a rejected API key included: don't log or show them as they are. Only
+  /// what they say of denied tools is without the session's secrets.
   class start: workspacePath :: String
       config: config :: Dictionary
       onEvent: callback :: Block(Dictionary, Object) | Nil -> ClaudeBackend =>
@@ -115,6 +135,9 @@ typed Actor subclass: ClaudeBackend
       ?"permissionMode" => permissionMode,
       ?"allowedTools" => allowedTools,
       ?"disallowedTools" => disallowedTools,
+      ?"settingSources" => settingSources,
+      ?"strictMcpConfig" => strictMcpConfig,
+      ?"pluginDirs" => pluginDirs,
       ?"readTimeoutMs" => readTimeoutMs,
       ?"resumeSessionId" => resumeSessionId,
       ?"model" => model,
@@ -129,6 +152,9 @@ typed Actor subclass: ClaudeBackend
       #permissionMode => (permissionMode ifNil: ["acceptEdits"]),
       #allowedTools => (allowedTools ifNil: [#()]),
       #disallowedTools => (disallowedTools ifNil: [#()]),
+      #settingSources => settingSources,
+      #strictMcpConfig => (strictMcpConfig ifNil: [false]),
+      #pluginDirs => (pluginDirs ifNil: [#()]),
       #readTimeoutMs => (readTimeoutMs ifNil: [5000]),
       #resumeSessionId => resumeSessionId,
       #model => model,
@@ -170,6 +196,19 @@ typed Actor subclass: ClaudeBackend
     prompt isNil ifFalse: [args := args ++ #("--append-system-prompt", prompt)]
     mcpConfigPath := config at: "mcpConfigPath" ifAbsent: [nil]
     mcpConfigPath isNil ifFalse: [args := args ++ #("--mcp-config", mcpConfigPath)]
+    args ++ (self isolationArgs: config)
+
+  /// The flags that say which settings, MCP servers and plugins the CLI loads.
+  /// An empty "settingSources" is passed as an empty argument: load none.
+  class isolationArgs: config :: Dictionary -> List(String) =>
+    args :: List(String) := #()
+    sources :: List(String) | Nil := config at: "settingSources" ifAbsent: [nil]
+    sources isNil ifFalse: [args := args ++ #("--setting-sources", (sources join: ","))]
+    strict := config at: "strictMcpConfig" ifAbsent: [false]
+    strict =:= true ifTrue: [args := args ++ #("--strict-mcp-config")]
+    pluginDirs :: List(String) := config at: "pluginDirs" ifAbsent: [#()]
+    // The flag takes one path, and is repeated for more.
+    pluginDirs do: [:dir | args := args ++ #("--plugin-dir", dir)]
     args
 
   /// Pure permission decision: deny wins over everything, an explicit
@@ -215,6 +254,20 @@ typed Actor subclass: ClaudeBackend
         "request_id" => requestId,
         "response" => #{"behavior" => "deny", "message" => message}
       }
+    }
+
+  /// The "raw" of the event for a tool this backend denied, with the field
+  /// names of an entry in the CLI's `permission_denials`. `toolUseId` is nil if
+  /// the CLI didn't give one. The CLI's own `system` message of subtype
+  /// "permission_denied" is for a tool it denied without asking.
+  class deniedEvent: toolName :: String
+      toolUseId: toolUseId :: Object
+      input: input :: Object -> Dictionary =>
+    #{
+      "type" => "permission_denied",
+      "tool_name" => toolName,
+      "tool_use_id" => toolUseId,
+      "tool_input" => input
     }
 
   /// `control_response` for an unknown control subtype.
@@ -442,6 +495,9 @@ typed Actor subclass: ClaudeBackend
         "permissionMode" => self.permissionMode,
         "allowedTools" => self.allowedTools,
         "disallowedTools" => self.disallowedTools,
+        "settingSources" => self.settingSources,
+        "strictMcpConfig" => self.strictMcpConfig,
+        "pluginDirs" => self.pluginDirs,
         "model" => self.model,
         "reasoning" => self.reasoning,
         "systemPrompt" => self.systemPrompt,
@@ -677,7 +733,8 @@ typed Actor subclass: ClaudeBackend
     self emitEvent: msg
     nil
 
-  handleResult: msg :: Dictionary -> Result(Dictionary, AgentError) =>
+  handleResult: received :: Dictionary -> Result(Dictionary, AgentError) =>
+    msg := self withDenialsRedacted: received
     // A present `"subtype": null` reads like a missing key (ADR 0155).
     #{?"subtype" => rawSubtype} := msg
     subtype := rawSubtype ifNil: ["success"]
@@ -685,6 +742,13 @@ typed Actor subclass: ClaudeBackend
     (ClaudeBackend isFailure: msg)
       ifTrue: [self turnFailed: msg subtype: subtype]
       ifFalse: [self turnCompleted: msg]
+
+  /// A `result` message with the session's secrets removed from its
+  /// `permission_denials`. The caller gets that list in the event, in the turn's
+  /// result and in the error of a failed turn, and is meant to record it.
+  withDenialsRedacted: msg :: Dictionary -> Dictionary =>
+    denials := msg at: "permission_denials" ifAbsent: [^msg]
+    msg at: "permission_denials" put: (ErrorText redactIn: denials secrets: self secrets)
 
   /// The secret values this session holds.
   secrets -> List =>
@@ -769,7 +833,7 @@ typed Actor subclass: ClaudeBackend
   handlePermissionAsk: request :: Dictionary
       requestId: requestId :: String -> Result(Dictionary, AgentError) | Nil =>
     // `tool_name` / `input` may be missing or null; either takes the default.
-    #{?"tool_name" => rawName, ?"input" => rawInput} := request
+    #{?"tool_name" => rawName, ?"input" => rawInput, ?"tool_use_id" => toolUseId} := request
     toolName := rawName match: [
       s :: String -> s;
       _ -> "unknown"
@@ -785,6 +849,7 @@ typed Actor subclass: ClaudeBackend
         message: "No user available to answer questions."
       )
       self emitEvent: request
+      self emitDenied: toolName toolUseId: toolUseId input: input
       ^Result error: (ClaudeError turnInputRequired: request)
     ]
     decision := ClaudeBackend
@@ -804,8 +869,19 @@ typed Actor subclass: ClaudeBackend
       ifFalse: [
         Logger debug: "claude denying: " ++ loggedTool
         self sendJson: (ClaudeBackend denyResponse: requestId message: "Denied by policy.")
+        self emitDenied: toolName toolUseId: toolUseId input: input
       ]
     nil
+
+  /// Tells `onEvent` of a tool this backend denied. The session's secrets are
+  /// removed, as an agent can put one in a command.
+  emitDenied: toolName :: String toolUseId: toolUseId :: Object input: input :: Object -> Nil =>
+    secrets := self secrets
+    self emitEvent: (ClaudeBackend
+      deniedEvent: (ErrorText redact: toolName secrets: secrets)
+      toolUseId: (ErrorText redactIn: toolUseId secrets: secrets)
+      input: (ErrorText redactIn: input secrets: secrets)
+    )
 
   // --- Event emission ---
   emitEvent: msg :: Dictionary -> Nil =>

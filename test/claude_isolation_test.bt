@@ -1,0 +1,71 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// The flags that keep a workspace's own files from widening an agent's rights,
+// as the CLI gets them.
+
+TestCase subclass: ClaudeIsolationTest
+
+  testNothingSetIsTheCommandLineAsBefore =>
+    self
+      assert: (self argvFor: #{} in: "isolation-none")
+      equals: #(
+        "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+        "--permission-prompt-tool", "stdio", "--permission-mode", "acceptEdits"
+      )
+
+  testNullIsNotSet =>
+    nulls := #{"settingSources" => nil, "strictMcpConfig" => nil, "pluginDirs" => nil}
+    self
+      assert: (self argvFor: nulls in: "isolation-null")
+      equals: (self argvFor: #{} in: "isolation-null")
+
+  testNoSettingSourcesIsAnEmptyArgument =>
+    argv := self argvFor: #{"settingSources" => #()} in: "isolation-empty"
+    self assert: (argv drop: 9) equals: #("--setting-sources", "")
+
+  testSettingSourcesAreJoined =>
+    argv := self argvFor: #{"settingSources" => #("user", "project")} in: "isolation-sources"
+    self assert: (argv drop: 9) equals: #("--setting-sources", "user,project")
+
+  testStrictMcpConfig =>
+    strict := self argvFor: #{"strictMcpConfig" => true} in: "isolation-strict"
+    self assert: (strict drop: 9) equals: #("--strict-mcp-config")
+    open := self argvFor: #{"strictMcpConfig" => false} in: "isolation-open"
+    self assert: (open drop: 9) equals: #()
+
+  testEachPluginDirHasItsOwnFlag =>
+    argv := self argvFor: #{"pluginDirs" => #("/p/a", "/p/b c")} in: "isolation-plugins"
+    self assert: (argv drop: 9) equals: #("--plugin-dir", "/p/a", "--plugin-dir", "/p/b c")
+
+  testServersGivenAreStillPassedWhenIsolated =>
+    argv := self
+      argvFor: #{
+        "settingSources" => #(),
+        "strictMcpConfig" => true,
+        "pluginDirs" => #("/p/a"),
+        "mcpServers" => #{"s" => #{"command" => "x"}}
+      }
+      in: "isolation-all"
+    self
+      assert: (argv at: 10)
+      equals: "--mcp-config"
+    self
+      assert: (argv drop: 11)
+      equals: #("--setting-sources", "", "--strict-mcp-config", "--plugin-dir", "/p/a")
+
+  // --- helpers ---
+
+  /// The arguments the fake CLI got from a backend with `config`.
+  argvFor: config :: Dictionary in: name :: String -> List(String) =>
+    dir := (File absolutePath: "target/bt-test-tmp/" ++ name) unwrap
+    command := FakeClaude in: dir script: #{}
+    backend := ClaudeBackend start: dir config: (config at: "command" put: command) onEvent: nil
+    opened := backend startSession
+    backend stopProcess
+    backend stop
+    self assert: opened isOk
+    // One line for each argument, an empty one included.
+    argv := (File readAll: dir ++ "/argv.txt") unwrap splitOn: "\n"
+    File deleteAll: dir
+    argv take: argv size - 1
