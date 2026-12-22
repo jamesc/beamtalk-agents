@@ -10,7 +10,7 @@
 /// `claude --input-format stream-json --output-format stream-json
 /// --verbose --permission-prompt-tool stdio [--permission-mode MODE]
 /// [--allowedTools a,b] [--disallowedTools c] [--resume SESSION]
-/// [--setting-sources a,b] [--strict-mcp-config] [--plugin-dir DIR]...`
+/// [--setting-sources=a,b] [--strict-mcp-config] [--plugin-dir DIR]...`
 /// (the last three checked against 2.1.356).
 /// `--permission-prompt-tool stdio` is mandatory: without it, tools that
 /// resolve to "ask" are auto-denied and no prompt ever reaches us.
@@ -199,11 +199,13 @@ typed Actor subclass: ClaudeBackend
     args ++ (self isolationArgs: config)
 
   /// The flags that say which settings, MCP servers and plugins the CLI loads.
-  /// An empty "settingSources" is passed as an empty argument: load none.
+  /// An empty "settingSources" is passed as an empty value: load none. Flag and
+  /// value are one argument, as an empty one of its own gets lost on Windows,
+  /// and the CLI would take the next flag for the value.
   class isolationArgs: config :: Dictionary -> List(String) =>
     args :: List(String) := #()
     sources :: List(String) | Nil := config at: "settingSources" ifAbsent: [nil]
-    sources isNil ifFalse: [args := args ++ #("--setting-sources", (sources join: ","))]
+    sources isNil ifFalse: [args := args ++ #("--setting-sources=" ++ (sources join: ","))]
     strict := config at: "strictMcpConfig" ifAbsent: [false]
     strict =:= true ifTrue: [args := args ++ #("--strict-mcp-config")]
     pluginDirs :: List(String) := config at: "pluginDirs" ifAbsent: [#()]

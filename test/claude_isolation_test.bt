@@ -20,13 +20,13 @@ TestCase subclass: ClaudeIsolationTest
       assert: (self argvFor: nulls in: "isolation-null")
       equals: (self argvFor: #{} in: "isolation-null")
 
-  testNoSettingSourcesIsAnEmptyArgument =>
+  testNoSettingSourcesIsAnEmptyValue =>
     argv := self argvFor: #{"settingSources" => #()} in: "isolation-empty"
-    self assert: (argv drop: 9) equals: #("--setting-sources", "")
+    self assert: (argv drop: 9) equals: #("--setting-sources=")
 
   testSettingSourcesAreJoined =>
     argv := self argvFor: #{"settingSources" => #("user", "project")} in: "isolation-sources"
-    self assert: (argv drop: 9) equals: #("--setting-sources", "user,project")
+    self assert: (argv drop: 9) equals: #("--setting-sources=user,project")
 
   testStrictMcpConfig =>
     strict := self argvFor: #{"strictMcpConfig" => true} in: "isolation-strict"
@@ -52,7 +52,7 @@ TestCase subclass: ClaudeIsolationTest
       equals: "--mcp-config"
     self
       assert: (argv drop: 11)
-      equals: #("--setting-sources", "", "--strict-mcp-config", "--plugin-dir", "/p/a")
+      equals: #("--setting-sources=", "--strict-mcp-config", "--plugin-dir", "/p/a")
 
   // --- helpers ---
 
