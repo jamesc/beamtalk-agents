@@ -54,8 +54,8 @@
 /// (`--append-system-prompt`), "mcpServers" (`--mcp-config`) and "env"
 /// (extra subprocess environment, set on the spawned process, never in argv).
 ///
-/// Secrets: `env` and `mcpServers` are redacted from the actor's status and
-/// crash reports; the MCP configuration reaches the CLI as a private file,
+/// Secrets: `env`, `mcpServers` and the agent's last message are redacted from
+/// the actor's status and crash reports; the MCP configuration reaches the CLI as a private file,
 /// removed once the CLI reports `system/init` (or on stop); and agent output
 /// is never logged as written (see LogSafe).
 typed Actor subclass: ClaudeBackend
@@ -77,7 +77,9 @@ typed Actor subclass: ClaudeBackend
   state: mcpConfigPath :: String | Nil = nil
   state: usage :: Dictionary = #{"input" => 0, "output" => 0, "total" => 0}
 
-  class secretState -> List(Symbol) => #(#env, #mcpServers)
+  state: lastMessage :: String | Nil = nil
+
+  class secretState -> List(Symbol) => #(#env, #mcpServers, #lastMessage)
 
   /// Messages that carry agent output.
   class secretSelectors -> List(Symbol) =>
@@ -286,6 +288,16 @@ typed Actor subclass: ClaudeBackend
     value match: [
       d :: Dictionary -> "type=" ++ (self logWord: (d at: "type" ifAbsent: [nil]));
       _ -> "non-object"
+    ]
+
+  // --- What the agent said ---
+
+  /// The message a `result` ends its turn with, or nil if it has none.
+  class messageIn: msg :: Dictionary -> String | Nil =>
+    (msg at: "result" ifAbsent: [nil]) match: [
+      "" -> nil;
+      text :: String -> text;
+      _ -> nil
     ]
 
   // --- Failed results ---
@@ -533,6 +545,7 @@ typed Actor subclass: ClaudeBackend
       prompt: prompt :: String
       title: title :: String -> Result(Dictionary, AgentError) =>
     Logger info: "claude turn starting" metadata: #{"title" => title}
+    self.lastMessage := nil
     self sendJson: #{"type" => "user", "message" => #{"role" => "user", "content" => prompt}}
     Result ok: #{"sessionId" => self.sessionId}
 
@@ -600,6 +613,7 @@ typed Actor subclass: ClaudeBackend
   /// Result for a successful `result` message.
   turnCompleted: msg :: Dictionary -> Result(Dictionary, AgentError) =>
     Logger info: "claude turn completed"
+    self.lastMessage := ClaudeBackend messageIn: msg
     Result ok: #{"status" => "completed", "message" => msg}
 
   /// Error result for a failed `result` message.
@@ -725,7 +739,8 @@ typed Actor subclass: ClaudeBackend
         (ClaudeBackend transcriptPath: sid workspace: self.workspacePath env: self.env);
       _ -> nil
     ]
-    SessionResult sessionId: self.sessionId usage: self.usage transcript: transcript
+    result := SessionResult sessionId: self.sessionId usage: self.usage transcript: transcript
+    result withText: self.lastMessage
 
   // --- Subprocess lifecycle ---
 
