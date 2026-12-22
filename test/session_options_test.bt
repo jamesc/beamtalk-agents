@@ -54,3 +54,12 @@ TestCase subclass: SessionOptionsTest
       self assert: (text includesSubstring: "linear")
     ]
     self assert: (options printString includesSubstring: "model: ""m""")
+
+  testSessionResultTextIsReadButNotPrinted =>
+    bare := SessionResult sessionId: "s" usage: #{} transcript: nil
+    self assert: bare text equals: nil
+    said := bare withText: "PLANTED_SAID"
+    self assert: said text equals: "PLANTED_SAID"
+    self assert: said sessionId equals: "s"
+    self deny: (said printString includesSubstring: "PLANTED")
+    self assert: (said withText: nil) equals: bare

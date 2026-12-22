@@ -26,8 +26,8 @@
 /// "mcpServers" (`config.mcp_servers`) and "env" (set on the
 /// app-server process, never put on its command line).
 ///
-/// Secrets: `env` and `mcpServers` are redacted from the actor's status and
-/// crash reports, and neither agent output nor the configured command line is
+/// Secrets: `env`, `mcpServers` and the agent's messages are redacted from the
+/// actor's status and crash reports, and neither agent output nor the configured command line is
 /// logged as written (see LogSafe).
 typed Actor subclass: CodexClient
   late state: proc :: Subprocess
@@ -46,7 +46,13 @@ typed Actor subclass: CodexClient
   state: transcript :: String | Nil = nil
   state: usage :: Dictionary = #{"input" => 0, "output" => 0, "total" => 0}
 
-  class secretState -> List(Symbol) => #(#env, #mcpServers)
+  /// The latest agent message of the turn that is running.
+  state: turnMessage :: String | Nil = nil
+  /// The message the last turn ended with, once it has completed.
+  state: lastMessage :: String | Nil = nil
+
+  class secretState -> List(Symbol) =>
+    #(#env, #mcpServers, #turnMessage, #lastMessage)
 
   /// Messages that carry agent output, or answer `mcpServers`.
   class secretSelectors -> List(Symbol) =>
@@ -211,6 +217,16 @@ typed Actor subclass: CodexClient
         _ -> nil
       ]
       )
+    ]
+
+  /// The text of the agent message `msg` reports as complete, or nil.
+  class agentMessageIn: msg :: Dictionary -> String | Nil =>
+    (msg at: "method" ifAbsent: [nil]) =:= "item/completed" ifFalse: [^nil]
+    item := self objectOr: ((self paramsOf: msg) at: "item" ifAbsent: [nil])
+    item match: [
+      #{"type" => "agentMessage", "text" => ""} -> nil;
+      #{"type" => "agentMessage", "text" => text :: String} -> text;
+      _ -> nil
     ]
 
   /// The `params` object of a message; missing or null reads as `{}`.
@@ -536,6 +552,9 @@ typed Actor subclass: CodexClient
       info: "codex turn starting"
       metadata: #{"title" => title, "prompt_length" => prompt length displayString}
     readTimeout := self.readTimeoutMs
+    // Before the request: the turn's messages may come before its answer.
+    self.turnMessage := nil
+    self.lastMessage := nil
     turnId := self
       sendRequest: "turn/start"
       params: (CodexClient
@@ -608,6 +627,7 @@ typed Actor subclass: CodexClient
     ]
     Logger info: "codex turn completed"
     self emitEvent: msg
+    self.lastMessage := self.turnMessage
     Result ok: #{"status" => "completed", "message" => msg}
 
   /// Error result for a failed turn.
@@ -666,6 +686,8 @@ typed Actor subclass: CodexClient
 
   // --- Event emission ---
   emitEvent: msg :: Dictionary -> Nil =>
+    said := CodexClient agentMessageIn: msg
+    said isNil ifFalse: [self.turnMessage := said]
     counters := CodexClient extractUsage: msg
     counters isNil ifFalse: [self.usage := counters]
     self.onEvent isNil ifFalse: [
@@ -686,4 +708,5 @@ typed Actor subclass: CodexClient
   /// Backend-neutral summary of the session so far (AgentBackend seam).
   /// The transcript is the rollout file the app-server reports for the thread.
   sessionResult -> SessionResult =>
-    SessionResult sessionId: self.threadId usage: self.usage transcript: self.transcript
+    result := SessionResult sessionId: self.threadId usage: self.usage transcript: self.transcript
+    result withText: self.lastMessage

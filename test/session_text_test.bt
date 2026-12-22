@@ -1,0 +1,200 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// `SessionResult text`: the message a turn ended with, for both backends,
+// against fake CLIs. The shapes are claude 2.1.354's `result` and the codex
+// 0.179.0 app-server's `agentMessage` item.
+
+TestCase subclass: SessionTextTest
+
+  // --- Claude ---
+  testClaudeTurnHasItsResultAsText =>
+    backend := self claude: "text-claude" turn: #(self assistant: "done", self result: "done")
+    self assert: backend sessionResult text equals: nil
+    self runTurn: backend
+    self assert: backend sessionResult text equals: "done"
+    backend stop
+
+  testClaudeTurnWithSeveralMessagesHasTheLast =>
+    backend := self
+      claude: "text-claude-several"
+      turn: #(self assistant: "first", self assistant: "last", self result: "last")
+    self runTurn: backend
+    self assert: backend sessionResult text equals: "last"
+    backend stop
+
+  testClaudeTurnWithoutAMessageHasNone =>
+    backend := self
+      claude: "text-claude-none"
+      turn: #(self json: #{"type" => "result", "subtype" => "success"})
+    self runTurn: backend
+    self assert: backend sessionResult text equals: nil
+    backend stop
+
+  testClaudeEmptyResultIsNoMessage =>
+    backend := self claude: "text-claude-empty" turn: #(self result: "")
+    self runTurn: backend
+    self assert: backend sessionResult text equals: nil
+    backend stop
+
+  testClaudeFailedTurnHasNone =>
+    failed := self json: #{
+      "type" => "result",
+      "subtype" => "success",
+      "is_error" => true,
+      "result" => "API Error: 500"
+    }
+    backend := self claude: "text-claude-failed" turn: #(failed)
+    self runTurn: backend
+    self assert: backend sessionResult text equals: nil
+    backend stop
+
+  testClaudeNewTurnForgetsTheLastText =>
+    backend := self claude: "text-claude-next" turn: #(self result: "done")
+    self runTurn: backend
+    self assert: (backend startTurn: "" prompt: "p" title: "T") isOk
+    self assert: backend sessionResult text equals: nil
+    backend stop
+
+  // --- Codex ---
+  testCodexTurnHasItsAgentMessageAsText =>
+    client := self codex: "text-codex" printing: #(self said: "done", self completed)
+    self runTurn: client
+    self assert: client sessionResult text equals: "done"
+    client stop
+
+  testCodexTurnWithSeveralMessagesHasTheLast =>
+    client := self
+      codex: "text-codex-several"
+      printing: #(self said: "first", self said: "last", self otherItem, self completed)
+    self runTurn: client
+    self assert: client sessionResult text equals: "last"
+    client stop
+
+  testCodexTurnWithoutAMessageHasNone =>
+    client := self codex: "text-codex-none" printing: #(self otherItem, self completed)
+    self runTurn: client
+    self assert: client sessionResult text equals: nil
+    client stop
+
+  testCodexMessageBeforeTheTurnIsAcknowledgedCounts =>
+    dir := self freshDir: "text-codex-early"
+    client := self
+      codexIn: dir
+      lines: #(
+        self initialized,
+        self opened,
+        self said: "early",
+        self acknowledged: 3,
+        self completed
+      )
+    self runTurn: client
+    self assert: client sessionResult text equals: "early"
+    client stop
+
+  testCodexFailedTurnHasNone =>
+    failed := self json: #{
+      "method" => "turn/completed",
+      "params" => #{"turn" => #{"status" => "failed", "error" => #{"message" => "boom"}}}
+    }
+    client := self codex: "text-codex-failed" printing: #(self said: "half way", failed)
+    self runTurn: client
+    self assert: client sessionResult text equals: nil
+    client stop
+
+  testCodexNewTurnForgetsTheLastText =>
+    client := self
+      codex: "text-codex-next"
+      printing: #(self said: "done", self completed, self acknowledged: 4, self completed)
+    self runTurn: client
+    self assert: client sessionResult text equals: "done"
+    self runTurn: client
+    self assert: client sessionResult text equals: nil
+    client stop
+
+  // --- helpers ---
+  json: message :: Dictionary -> String => Json generate: message
+
+  assistant: text :: String -> String =>
+    self json: #{
+      "type" => "assistant",
+      "message" => #{"content" => #(#{"type" => "text", "text" => text})}
+    }
+
+  result: text :: String -> String =>
+    self json: #{"type" => "result", "subtype" => "success", "result" => text}
+
+  initialized -> String => self json: #{"id" => 1, "result" => #{}}
+
+  opened -> String =>
+    self json: #{"id" => 2, "result" => #{"thread" => #{"id" => "t"}}}
+
+  acknowledged: id :: Integer -> String =>
+    self json: #{"id" => id, "result" => #{"turn" => #{"id" => "u"}}}
+
+  said: text :: String -> String =>
+    self item: #{"type" => "agentMessage", "id" => "i", "text" => text}
+
+  otherItem -> String =>
+    self item: #{"type" => "commandExecution", "id" => "c", "text" => "not a message"}
+
+  item: item :: Dictionary -> String =>
+    self json: #{"method" => "item/completed", "params" => #{"item" => item}}
+
+  completed -> String =>
+    self json: #{"method" => "turn/completed", "params" => #{"turn" => #{"status" => "completed"}}}
+
+  /// Sends a prompt, then steps `backend` until the turn ends.
+  runTurn: backend =>
+    self assert: (backend startTurn: "t" prompt: "p" title: "T") isOk
+    outcome := nil
+    steps := 0
+    [outcome isNil and: [steps < 30]] whileTrue: [
+      outcome := backend streamStep
+      steps := steps + 1
+    ]
+    self assert: outcome isNil equals: false
+
+  freshDir: name :: String -> String =>
+    dir := (File absolutePath: "target/bt-test-tmp/" ++ name) unwrap
+    File deleteAll: dir
+    File mkdirAll: dir
+    dir
+
+  claude: name :: String turn: lines :: List(String) -> ClaudeBackend =>
+    dir := self freshDir: name
+    command := FakeClaude in: dir script: #{#turn => lines}
+    backend := ClaudeBackend start: dir config: #{"command" => command} onEvent: nil
+    self assert: backend startSession isOk
+    backend
+
+  /// A started client whose first turn is answered with `lines`.
+  codex: name :: String printing: lines :: List(String) -> CodexClient =>
+    all := #(self initialized, self opened, self acknowledged: 3) ++ lines
+    self codexIn: (self freshDir: name) lines: all
+
+  /// A started client against a fake app-server (an escript, so it runs on
+  /// Windows too): it prints `lines`, then reads stdin until it closes.
+  codexIn: dir :: String lines: lines :: List(String) -> CodexClient =>
+    File
+      writeAll: dir ++ "/lines.txt"
+      contents: (lines inject: "" into: [:acc :l | acc ++ l ++ "\n"])
+    source := "#!/usr/bin/env escript\n" ++ "main(_) ->\n"
+      ++ "    Dir = filename:dirname(escript:script_name()),\n"
+      ++ "    \{ok, Data} = file:read_file(filename:join(Dir, ""lines.txt"")),\n"
+      ++ "    io:put_chars(Data),\n" ++ "    drain().\n\n" ++ "drain() ->\n"
+      ++ "    case io:get_line('') of\n" ++ "        eof -> ok;\n" ++ "        \{error, _} -> ok;\n"
+      ++ "        _ -> drain()\n" ++ "    end.\n"
+    File writeAll: dir ++ "/fake.es" contents: source
+    command := System osFamily =:= "win32"
+      ifTrue: [
+        File writeAll: dir ++ "/fake.cmd" contents: "@echo off\r\nescript ""%~dp0fake.es"" %*\r\n"
+        dir ++ "/fake.cmd"
+      ]
+      ifFalse: [
+        Erlang file change_mode: dir ++ "/fake.es" mode: 493
+        dir ++ "/fake.es"
+      ]
+    client := CodexClient start: dir config: #{"command" => command} onEvent: nil
+    self assert: client startSession isOk
+    client
