@@ -151,7 +151,7 @@ typed Actor subclass: CodexClient
   /// valid JSON that is not an object (`null`, a number, string or array)
   /// answer nil: callers skip the line, as for any non-JSON line.
   class decodeObject: line :: Binary -> Dictionary | Nil =>
-    parsed := [Json parse: line asStringUnchecked] on: Error do: [:e | Result error: e message]
+    parsed := [Json parse: (CliText valid: line)] on: Error do: [:e | Result error: e message]
     parsed
       ifOk: [:value |
         value match: [

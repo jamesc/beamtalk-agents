@@ -26,7 +26,7 @@ Object subclass: StderrTail
     [line isNil or: [DateTime monotonicNow > deadline]] whileFalse: [
       // Keep twice what is wanted, so that a long output costs little.
       lines size >= (self maxLines * 2) ifTrue: [lines := lines drop: self maxLines]
-      lines := lines add: line asStringUnchecked
+      line ifNotNil: [:raw | lines := lines add: (CliText valid: raw)]
       line := proc readStderrLine: 1
     ]
     lines isEmpty ifTrue: [^nil]

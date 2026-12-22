@@ -1,0 +1,148 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// Bytes that are not UTF-8 in what a CLI writes, against a fake CLI that writes
+// the bytes it is given: nothing fails on them, a line that holds one is still
+// read, and a secret next to one is still removed.
+
+TestCase subclass: BadBytesTest
+
+  testBadBytesAreReplaced =>
+    self assert: (CliText valid: (self bytes: #("a", 255, 254, "b"))) equals: "a��b"
+    self assert: (CliText valid: (self bytes: #("é", 195))) equals: "é�"
+    self assert: (CliText valid: (self bytes: #(195, "é", 128))) equals: "�é�"
+    self assert: (CliText valid: (self bytes: #("é€😀"))) equals: "é€😀"
+    self assert: (CliText valid: (self bytes: #())) equals: ""
+
+  testClaudeStderrWithABadByteIsReportedWithoutTheSecret =>
+    dir := self fake: "bad-claude-stderr" stdout: #() stderr: self secretByABadByte exit: true
+    backend := ClaudeBackend start: dir config: (self configIn: dir) onEvent: nil
+    opened := backend startSession
+    self assert: opened error stderr equals: "bad [redacted]� header"
+    backend stop
+
+  testCodexStderrWithABadByteIsReportedWithoutTheSecret =>
+    dir := self fake: "bad-codex-stderr" stdout: #() stderr: self secretByABadByte exit: true
+    client := CodexClient start: dir config: (self configIn: dir) onEvent: nil
+    opened := client startSession
+    self assert: opened error stderr equals: "bad [redacted]� header"
+    client stop
+
+  testStderrThatEndsInTheMiddleOfACharacterIsReported =>
+    dir := self fake: "bad-cut-stderr" stdout: #() stderr: #("cut ", 195) exit: true
+    backend := ClaudeBackend start: dir config: (self configIn: dir) onEvent: nil
+    self assert: backend startSession error stderr equals: "cut �"
+    backend stop
+
+  testClaudeLineWithABadByteIsStillRead =>
+    booted := Json generate: #{"type" => "control_response", "response" => #{}}
+    dir := self
+      fake: "bad-claude-stdout"
+      stdout: #(
+        booted, "\n\{""type"":""result"",""is_error"":true,""result"":""PLANTED_ENV", 255,
+        " failed""}\n"
+      )
+      stderr: #()
+      exit: false
+    backend := ClaudeBackend start: dir config: (self configIn: dir) onEvent: nil
+    self assert: backend startSession isOk
+    self assert: (backend startTurn: "" prompt: "p" title: "T") isOk
+    outcome := self drain: backend
+    self assert: outcome error detail equals: "[redacted]� failed"
+    backend stop
+
+  testCodexLinesWithABadByteAreStillRead =>
+    dir := self
+      fake: "bad-codex-stdout"
+      stdout: #(
+        "\{""id"":1,""result"":\{}}\n\{""id"":2,""result"":\{""thread"":\{""id"":""t""}}}\n",
+        "\{""id"":3,""result"":\{""turn"":\{""id"":""u""}}}\n",
+        "\{""method"":""turn/completed"",""params"":\{""turn"":\{""status"":""failed"",",
+        """error"":\{""message"":""PLANTED_ENV", 255, " failed""}}}}\n"
+      )
+      stderr: #()
+      exit: false
+    client := CodexClient start: dir config: (self configIn: dir) onEvent: nil
+    self assert: client startSession isOk
+    self assert: (client startTurn: "t" prompt: "p" title: "T") isOk
+    outcome := self drain: client
+    self assert: outcome error detail equals: "[redacted]� failed"
+    client stop
+
+  /// A line this long takes several reads, and some of them end inside a
+  /// character.
+  testCharactersSplitBetweenReadsStayWhole =>
+    long := (1 to: 100000) inject: "x" into: [:acc :_n | acc ++ "é"]
+    booted := Json generate: #{"type" => "control_response", "response" => #{}}
+    result := Json generate: #{"type" => "result", "is_error" => true, "result" => long}
+    dir := self fake: "bad-long-line" stdout: #(booted, "\n", result, "\n") stderr: #() exit: false
+    backend := ClaudeBackend start: dir config: (self configIn: dir) onEvent: nil
+    self assert: backend startSession isOk
+    self assert: (backend startTurn: "" prompt: "p" title: "T") isOk
+    outcome := self drain: backend
+    self assert: (outcome error message at: "result") equals: (long take: 2000) ++ "..."
+    backend stop
+
+  testManyBadBytesAreAllReplaced =>
+    junk := (Erlang binary) copy: (self bytes: #(255)) with: 100000
+    self assert: (CliText valid: junk) size equals: 100000
+
+  // --- helpers ---
+  secretByABadByte -> List => #("bad PLANTED_ENV", 255, " header\n")
+
+  /// The strings (as UTF-8) and byte values in `parts`, as one binary.
+  bytes: parts :: List -> Binary =>
+    (Erlang erlang)
+      list_to_binary: (parts collect: [:part |
+        part match: [
+          s :: String -> ((Erlang unicode) characters_to_binary: s);
+          byte -> #(byte)
+        ]
+      ]
+      )
+
+  configIn: dir :: String -> Dictionary =>
+    command := System osFamily =:= "win32" ifTrue: [dir ++ "/fake.cmd"] ifFalse: [dir ++ "/fake.es"]
+    #{"command" => command, "env" => #{"API_KEY" => "PLANTED_ENV"}}
+
+  /// Writes a fake CLI into a fresh directory, and answers it. The fake writes
+  /// `stderr` and `stdout` byte for byte, then exits with 1 if `exit`, else
+  /// reads stdin until it closes.
+  fake: name :: String
+      stdout: stdout :: List
+      stderr: stderr :: List
+      exit: exit :: Boolean -> String =>
+    dir := (File absolutePath: "target/bt-test-tmp/" ++ name) unwrap
+    File deleteAll: dir
+    File mkdirAll: dir
+    (Erlang file) write_file: dir ++ "/stdout.bin" with: (self bytes: stdout)
+    (Erlang file) write_file: dir ++ "/stderr.bin" with: (self bytes: stderr)
+    finish := exit ifTrue: ["init:stop(1), timer:sleep(infinity)"] ifFalse: ["drain()"]
+    source := "#!/usr/bin/env escript\n" ++ "main(_) ->\n"
+      ++ "    Dir = filename:dirname(escript:script_name()),\n"
+      ++ "    [ok = copy(Dir, F, D) || \{F, D} <- [\{""stderr.bin"", standard_error},\n"
+      ++ "                                       \{""stdout.bin"", standard_io}]],\n" ++ "    "
+      ++ finish ++ ".\n\n" ++ "copy(Dir, File, Device) ->\n"
+      ++ "    \{ok, Bytes} = file:read_file(filename:join(Dir, File)),\n"
+      ++ "    ok = io:setopts(Device, [\{encoding, latin1}]),\n"
+      ++ "    file:write(Device, Bytes).\n\n" ++ "drain() ->\n" ++ "    case io:get_line('') of\n"
+      ++ "        eof -> ok;\n" ++ "        \{error, _} -> ok;\n" ++ "        _ -> drain()\n"
+      ++ "    end.\n"
+    File writeAll: dir ++ "/fake.es" contents: source
+    System osFamily =:= "win32"
+      ifTrue: [
+        File writeAll: dir ++ "/fake.cmd" contents: "@echo off\r\nescript ""%~dp0fake.es"" %*\r\n"
+      ]
+      ifFalse: [(Erlang file) change_mode: dir ++ "/fake.es" mode: 493]
+    dir
+
+  /// Steps `backend` until the turn ends (bounded: each step blocks at most 1s).
+  drain: backend =>
+    outcome := nil
+    steps := 0
+    [outcome isNil and: [steps < 30]] whileTrue: [
+      outcome := backend streamStep
+      steps := steps + 1
+    ]
+    self assert: outcome isNil equals: false
+    outcome

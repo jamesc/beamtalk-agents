@@ -1,0 +1,25 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// CliText — what a CLI wrote, as text. A CLI can write bytes that are not
+/// UTF-8 (or end in the middle of a character), which `Json parse:` and
+/// `replaceAllRegex:with:` raise on, so its output goes through here first.
+Object subclass: CliText
+
+  /// `bytes` with each byte that is not part of a UTF-8 character replaced by
+  /// U+FFFD (a character cut off at the end by a single one).
+  class valid: bytes :: Binary -> String =>
+    (self pieces: bytes onto: #()) reversed join: ""
+
+  /// The pieces of `bytes` as text, last first, before those in `done`.
+  class pieces: bytes :: Binary onto: done :: List(String) -> List(String) =>
+    // The stdlib decodes all or nothing; OTP also answers how far it got.
+    ((Erlang unicode) characters_to_binary: bytes) match: [
+      {#error, good, bad} ->
+        (self
+          pieces: (bad part: 1 size: bad size - 1)
+          onto: ((done addFirst: good asStringUnchecked) addFirst: "�")
+        );
+      {#incomplete, good, _} -> ((done addFirst: good asStringUnchecked) addFirst: "�");
+      all -> (done addFirst: all asStringUnchecked)
+    ]

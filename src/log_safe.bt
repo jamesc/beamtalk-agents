@@ -22,4 +22,5 @@ Object subclass: LogSafe
 
   /// A line of agent output, described by what it is and its size in bytes.
   class line: label :: String bytes: line :: Binary -> String =>
-    "{label} length={line size}"
+    // `size` counts characters, and raises on a byte that is not UTF-8.
+    "{label} length={line bitSize div: 8}"
