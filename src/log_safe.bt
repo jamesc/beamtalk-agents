@@ -1,0 +1,25 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// LogSafe — what the backends may log about agent output. An agent can print
+/// a secret anywhere in a line, so nothing it wrote is logged as written: a
+/// word is logged only when it is one we already know, and an id only when it
+/// is a UUID.
+Object subclass: LogSafe
+
+  /// `value` if it is one of `known`, else "other".
+  class word: value :: Object known: known :: List(String) -> String =>
+    (known includes: value) ifTrue: [value] ifFalse: ["other"]
+
+  /// `value` if it is a UUID (the form both CLIs use for session ids), "none"
+  /// for nil, else "unrecognised".
+  class id: value :: Object -> String =>
+    value match: [
+      nil -> "none";
+      s :: String -> ((Uuid isValid: s) ifTrue: [s] ifFalse: ["unrecognised"]);
+      _ -> "unrecognised"
+    ]
+
+  /// A line of agent output, described by what it is and its size in bytes.
+  class line: label :: String bytes: line :: Binary -> String =>
+    "{label} length={line size}"

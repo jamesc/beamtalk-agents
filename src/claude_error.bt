@@ -18,6 +18,9 @@ typed AgentError subclass: ClaudeError
   class responseTimeout: detail :: String -> ClaudeError =>
     self new: #{#kind => "response_timeout", #detail => detail}
 
+  class mcpConfigFailed: detail :: String -> ClaudeError =>
+    self new: #{#kind => "mcp_config_failed", #detail => detail}
+
   class portExit: exitCode :: Integer -> ClaudeError =>
     self new: #{#kind => "port_exit", #exitCode => exitCode}
 

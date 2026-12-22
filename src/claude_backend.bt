@@ -34,8 +34,13 @@
 /// "allowedTools", "disallowedTools", "readTimeoutMs",
 /// "resumeSessionId"; plus the per-session options of SessionOptions:
 /// "model" (`--model`), "reasoning" (`--effort`), "systemPrompt"
-/// (`--append-system-prompt`), "mcpServers" (`--mcp-config` JSON) and "env"
+/// (`--append-system-prompt`), "mcpServers" (`--mcp-config`) and "env"
 /// (extra subprocess environment, set on the spawned process, never in argv).
+///
+/// Secrets: `env` and `mcpServers` are redacted from the actor's status and
+/// crash reports; the MCP configuration reaches the CLI as a private file,
+/// removed once the CLI reports `system/init` (or on stop); and agent output
+/// is never logged as written (see LogSafe).
 typed Actor subclass: ClaudeBackend
   late state: proc :: Subprocess
   state: workspacePath :: String
@@ -52,7 +57,14 @@ typed Actor subclass: ClaudeBackend
   state: systemPrompt :: String | Nil = nil
   state: mcpServers :: Dictionary = #{}
   state: env :: Dictionary = #{}
+  state: mcpConfigPath :: String | Nil = nil
   state: usage :: Dictionary = #{"input" => 0, "output" => 0, "total" => 0}
+
+  class secretState -> List(Symbol) => #(#env, #mcpServers)
+
+  /// Messages that carry agent output.
+  class secretSelectors -> List(Symbol) =>
+    #(#handleMessage:, #streamStep, #emitEvent:, #sendJson:)
 
   /// Spawns a new ClaudeBackend actor bound to the given workspace directory.
   class start: workspacePath :: String
@@ -95,7 +107,9 @@ typed Actor subclass: ClaudeBackend
   // --- Launch ---
 
   /// The CLI argv for a session (pure: no process started). The resume
-  /// flag is included only when a session id is given.
+  /// flag is included only when a session id is given. MCP servers are never
+  /// put in argv (their config can hold tokens): `--mcp-config` names the file
+  /// given as "mcpConfigPath", and `launch` writes that file from "mcpServers".
   class launchArgs: config :: Dictionary resumeSessionId: sid :: String | Nil -> List(String) =>
     args := #(
       "--input-format",
@@ -119,9 +133,8 @@ typed Actor subclass: ClaudeBackend
     reasoning isNil ifFalse: [args := args ++ #("--effort", reasoning)]
     prompt := config at: "systemPrompt" ifAbsent: [nil]
     prompt isNil ifFalse: [args := args ++ #("--append-system-prompt", prompt)]
-    servers :: Dictionary := config at: "mcpServers" ifAbsent: [#{}]
-    servers isEmpty
-      ifFalse: [args := args ++ #("--mcp-config", (Json generate: #{"mcpServers" => servers}))]
+    mcpConfigPath := config at: "mcpConfigPath" ifAbsent: [nil]
+    mcpConfigPath isNil ifFalse: [args := args ++ #("--mcp-config", mcpConfigPath)]
     args
 
   /// Pure permission decision: deny wins over everything, an explicit
@@ -215,8 +228,45 @@ typed Actor subclass: ClaudeBackend
     encoded := (workspace replaceAll: "/" with: "-") replaceAll: "." with: "-"
     configDir ++ "/projects/" ++ encoded ++ "/" ++ sessionId ++ ".jsonl"
 
+  // --- What may be logged ---
+
+  /// Stream message types and subtypes that may be logged by name.
+  class knownWords -> List(String) =>
+    #(
+      "system", "assistant", "user", "result", "stream_event", "control_request",
+      "control_response", "control_cancel_request", "rate_limit_event", "init", "hook_started",
+      "hook_response", "success", "error_max_turns", "error_during_execution",
+      "error_max_budget_usd", "can_use_tool", "hook_callback", "mcp_message"
+    )
+
+  /// Built-in tool names that may be logged by name.
+  class knownTools -> List(String) =>
+    #(
+      "Agent", "AskUserQuestion", "Bash", "Edit", "Glob", "Grep", "NotebookEdit", "Read", "Task",
+      "TodoWrite", "WebFetch", "WebSearch", "Write"
+    )
+
+  class logWord: value :: Object -> String =>
+    LogSafe word: value known: self knownWords
+
+  /// What a parsed line may be called in the log.
+  class logLabel: value :: Object -> String =>
+    value match: [
+      d :: Dictionary -> "type=" ++ (self logWord: (d at: "type" ifAbsent: [nil]));
+      _ -> "non-object"
+    ]
+
   /// Opens the `claude` subprocess and sets self.proc.
   launch -> Result(Nil, ClaudeError) =>
+    self removeMcpConfig
+    self.mcpServers isEmpty ifFalse: [
+      written := PrivateFile write: (Json generate: #{"mcpServers" => self.mcpServers})
+      written ifError: [:e |
+        Logger error: "claude mcp config write failed"
+        ^Result error: (ClaudeError mcpConfigFailed: e message)
+      ]
+      self.mcpConfigPath := written unwrap
+    ]
     args := ClaudeBackend
       launchArgs: #{
         "permissionMode" => self.permissionMode,
@@ -225,22 +275,32 @@ typed Actor subclass: ClaudeBackend
         "model" => self.model,
         "reasoning" => self.reasoning,
         "systemPrompt" => self.systemPrompt,
-        "mcpServers" => self.mcpServers
+        "mcpConfigPath" => self.mcpConfigPath
       }
       resumeSessionId: self.resumeSessionId
     procResult := [Subprocess open: self.command args: args env: self.env dir: self.workspacePath]
       on: Error
       do: [:e |
-        Logger error: "claude launch failed" metadata: #{"error" => e message}
+        // The message is not logged: it may repeat the arguments or environment.
+        Logger error: "claude launch failed"
+        self removeMcpConfig
         ^Result error: (ClaudeError notFound: e message)
       ]
     procResult isError ifTrue: [
-      Logger error: "claude launch error" metadata: #{"error" => procResult error displayString}
+      Logger error: "claude launch error"
+      self removeMcpConfig
       ^Result error: (ClaudeError notFound: procResult error displayString)
     ]
     self.proc := procResult unwrap
     Logger info: "claude process launched"
     Result ok: nil
+
+  removeMcpConfig -> Nil =>
+    self.mcpConfigPath ifNotNil: [:path |
+      PrivateFile remove: path
+      self.mcpConfigPath := nil
+    ]
+    nil
 
   // --- JSON transport helpers ---
 
@@ -259,8 +319,12 @@ typed Actor subclass: ClaudeBackend
       exitCode := self.proc exitCode
       exitCode isNil ifTrue: [^nil] ifFalse: [^Result error: (ClaudeError portExit: exitCode)]
     ]
-    Logger debug: "claude << " ++ line asStringUnchecked
     parsed := [Json parse: line asStringUnchecked] on: Error do: [:e | Result error: e message]
+    label := parsed match: [
+      Result ok: value -> (ClaudeBackend logLabel: value);
+      Result error: _ -> "non-JSON"
+    ]
+    Logger debug: "claude << " ++ (LogSafe line: label bytes: line)
     parsed
       ifOk: [:value |
         value match: [
@@ -316,7 +380,8 @@ typed Actor subclass: ClaudeBackend
         // A future CLI may emit init on boot — take the real id.
         sid := msg at: "session_id" ifAbsent: [nil]
         self.sessionId := sid
-        Logger info: "claude session ready" metadata: #{"sessionId" => sid displayString}
+        self removeMcpConfig
+        Logger info: "claude session ready" metadata: #{"sessionId" => (LogSafe id: sid)}
         self emitEvent: msg
         ^Result ok: #{"threadId" => sid}
       ]
@@ -361,7 +426,8 @@ typed Actor subclass: ClaudeBackend
     ((type =:= "system") and: [(msg at: "subtype" ifAbsent: [nil]) =:= "init"]) ifTrue: [
       sid := msg at: "session_id" ifAbsent: [nil]
       sid isNil ifFalse: [self.sessionId := sid]
-      Logger info: "claude session ready" metadata: #{"sessionId" => sid displayString}
+      self removeMcpConfig
+      Logger info: "claude session ready" metadata: #{"sessionId" => (LogSafe id: sid)}
     ]
     // system/assistant/user/stream_event and anything else:
     // observable, never terminal.
@@ -385,7 +451,7 @@ typed Actor subclass: ClaudeBackend
 
   /// Error result for a non-success `result` message.
   turnFailed: msg :: Dictionary subtype: subtype :: Object -> Result(Dictionary, AgentError) =>
-    Logger error: "claude turn failed" metadata: #{"subtype" => subtype displayString}
+    Logger error: "claude turn failed" metadata: #{"subtype" => (ClaudeBackend logWord: subtype)}
     Result error: (ClaudeError turnFailed: msg)
 
   // --- Control channel (permission prompts) ---
@@ -404,7 +470,7 @@ typed Actor subclass: ClaudeBackend
     requestId isNil ifTrue: [
       Logger
         warn: "claude control request without id, dropping"
-        metadata: #{"subtype" => subtype displayString}
+        metadata: #{"subtype" => (ClaudeBackend logWord: subtype)}
       ^nil
     ]
     subtype match: [
@@ -414,7 +480,9 @@ typed Actor subclass: ClaudeBackend
 
   /// Answers an unknown control subtype with an error response.
   rejectControl: requestId :: String subtype: subtype :: Object -> Nil =>
-    Logger warn: "claude unknown control request" metadata: #{"subtype" => subtype displayString}
+    Logger
+      warn: "claude unknown control request"
+      metadata: #{"subtype" => (ClaudeBackend logWord: subtype)}
     self sendJson: (ClaudeBackend errorResponse: requestId message: "Unsupported control request")
     nil
 
@@ -448,13 +516,16 @@ typed Actor subclass: ClaudeBackend
       mode: self.permissionMode
       allowed: self.allowedTools
       disallowed: self.disallowedTools
+    loggedTool := LogSafe
+      word: toolName
+      known: ClaudeBackend knownTools ++ self.allowedTools ++ self.disallowedTools
     decision =:= #allow
       ifTrue: [
-        Logger debug: "claude auto-approving: " ++ toolName displayString
+        Logger debug: "claude auto-approving: " ++ loggedTool
         self sendJson: (ClaudeBackend allowResponse: requestId input: input)
       ]
       ifFalse: [
-        Logger debug: "claude denying: " ++ toolName displayString
+        Logger debug: "claude denying: " ++ loggedTool
         self sendJson: (ClaudeBackend denyResponse: requestId message: "Denied by policy.")
       ]
     nil
@@ -505,4 +576,4 @@ typed Actor subclass: ClaudeBackend
       self.proc stop
       self clearField: #proc
     ]
-    nil
+    self removeMcpConfig

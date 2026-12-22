@@ -24,13 +24,15 @@ TestCase subclass: ClaudeSessionOptionsTest
     args := ClaudeBackend launchArgs: #{"systemPrompt" => "Be brief."} resumeSessionId: nil
     self assert: (args at: (args indexOf: "--append-system-prompt") + 1) equals: "Be brief."
 
-  testMcpServersFlagCarriesJson =>
-    servers := #{"linear" => #{"command" => "npx", "args" => #("-y", "linear-mcp")}}
-    args := ClaudeBackend launchArgs: #{"mcpServers" => servers} resumeSessionId: nil
-    index := args indexOf: "--mcp-config"
-    self assert: (index > 0)
-    parsed := (Json parse: (args at: index + 1)) unwrap
-    self assert: parsed equals: #{"mcpServers" => servers}
+  testMcpConfigFlagNamesTheFileNeverTheServers =>
+    args := ClaudeBackend
+      launchArgs: #{
+        "mcpServers" => #{"linear" => #{"command" => "npx"}},
+        "mcpConfigPath" => "/tmp/mcp.json"
+      }
+      resumeSessionId: nil
+    self assert: (args at: (args indexOf: "--mcp-config") + 1) equals: "/tmp/mcp.json"
+    self deny: (args anySatisfy: [:a | a includesSubstring: "linear"])
 
   testNullOptionsAddNoFlags =>
     args := ClaudeBackend
