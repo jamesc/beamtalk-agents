@@ -95,7 +95,8 @@ TestCase subclass: BadBytesTest
     pieces := parts collect: [:part |
       part match: [
         s :: String -> ((Erlang unicode) characters_to_binary: s);
-        byte -> <<byte>>
+        // Raises on a value that is no byte, which `<<byte>>` would cut to one.
+        byte -> ((Erlang erlang) list_to_binary: #(byte))
       ]
     ]
     pieces inject: <<>> into: [:acc :piece | <<acc/binary, piece/binary>>]
