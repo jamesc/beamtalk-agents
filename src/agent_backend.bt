@@ -19,7 +19,8 @@ type TurnResult = Result(Dictionary, AgentError)
 ///   (the backend's session handle under one key). A backend whose
 ///   handle only exists after the first turn (Claude's init arrives
 ///   post-prompt) may answer "" and publish the real id via init
-///   events instead.
+///   events instead. The handle is not proof the backend has the session:
+///   `sessionResult sessionId` (SessionReporting) is nil until it confirms one.
 /// - `startTurn:sessionId:prompt:title:` sends one prompt and answers
 ///   turn metadata (title is advisory; backends may ignore it).
 /// - `streamStep` reads the next event: nil means no terminal event yet
