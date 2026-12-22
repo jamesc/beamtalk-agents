@@ -74,6 +74,14 @@ TestCase subclass: ClaudeUsageTest
       assert: backend stop
       equals: #ok
 
+  testASubagentsProgressUsageIsNotReportedAsZeroes =>
+    // `task_notification` has a `usage` of its own shape, a subagent's
+    // `total_tokens` with no input or output: that is not a count of either.
+    notice := self recordedTurns flatten
+      detect: [:m :: Dictionary | (m at: "subtype" ifAbsent: [nil]) =:= "task_notification"]
+    self assert: ((notice at: "usage") includesKey: "total_tokens")
+    self assert: (ClaudeBackend extractUsage: notice) equals: nil
+
   testEachBackendSaysWhatItsUsageCovers =>
     self assert: ClaudeBackend usageScope equals: #turn
     self assert: CodexClient usageScope equals: #session

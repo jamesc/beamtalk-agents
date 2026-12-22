@@ -224,6 +224,9 @@ typed Actor subclass: ClaudeBackend
   /// Extracts token usage counters from a stream message, or nil.
   /// Carried on `result` (and `assistant`) messages as
   /// `{"input_tokens", "output_tokens"}`; `total` is their sum.
+  /// `system` messages on a subagent's progress have a `usage` with
+  /// `total_tokens` but neither of those, which answers nil: its input and
+  /// output are not known, and are not zero.
   class extractUsage: msg :: Dictionary -> Dictionary | Nil =>
     direct := msg at: "usage" ifAbsent: [nil]
     usage := direct ifNil: [
@@ -233,9 +236,13 @@ typed Actor subclass: ClaudeBackend
       ]
     ]
     usage match: [
-      u :: Dictionary -> (self usageCounters: u);
+      u :: Dictionary -> ((self isTotalOnly: u) ifTrue: [nil] ifFalse: [self usageCounters: u]);
       _ -> nil
     ]
+
+  class isTotalOnly: usage :: Dictionary -> Boolean =>
+    (usage includesKey: "total_tokens")
+      and: [(usage includesKey: "input_tokens") not and: [(usage includesKey: "output_tokens") not]]
 
   /// `{input, output, total}` counters from a usage dictionary.
   class usageCounters: usage :: Dictionary -> Dictionary =>

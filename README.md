@@ -37,7 +37,9 @@ exited normally; otherwise the totals start at zero. `/clear`, sent as a
 prompt, starts them over. `CodexClient` leaves `sessionUsage` nil.
 
 The `"usage"` of an `onEvent` event is what that one message reports, and is not
-either of these figures.
+either of these figures. It is nil for a message that reports none, and for a
+subagent's progress (`task_notification` and the like), which has a total but no
+input or output counts.
 
 ## Building
 
