@@ -11,6 +11,11 @@
 /// block, which prints as an opaque function wherever the error is printed.
 /// Don't log it. No two blocks are equal, so neither are two errors that hold
 /// such a text.
+///
+/// Read `stderr` as soon as you have the error, and keep the String, not the
+/// error: a block works only while the code that made it is loaded, so after
+/// this class has been reloaded twice, `stderr` on an older error raises
+/// `badfun`.
 typed Value subclass: AgentError
   field: kind :: String = ""
   field: detail :: Printable | Nil = nil
@@ -26,7 +31,7 @@ typed Value subclass: AgentError
     text isNil ifTrue: [self] ifFalse: [self withStderrBlock: [text]]
 
   /// The last lines the CLI wrote to stderr, from this error or the one in its
-  /// `detail`; nil if there are none.
+  /// `detail`; nil if there are none. Read it at once: see the class comment.
   stderr -> String | Nil =>
     self.stderrBlock ifNotNil: [:block | ^block value]
     self.detail match: [
