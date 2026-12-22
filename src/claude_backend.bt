@@ -407,7 +407,7 @@ typed Actor subclass: ClaudeBackend
       reason := ClaudeBackend failureReason: stderr
       ^Result error: ((ClaudeError portExit: exitCode reason: reason) withStderr: stderr)
     ]
-    parsed := [Json parse: line asStringUnchecked] on: Error do: [:e | Result error: e message]
+    parsed := [Json parse: (CliText valid: line)] on: Error do: [:e | Result error: e message]
     label := parsed match: [
       Result ok: value -> (ClaudeBackend logLabel: value);
       Result error: _ -> "non-JSON"

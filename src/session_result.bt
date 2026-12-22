@@ -13,6 +13,11 @@
 /// It is agent output, which may hold secrets, so it is kept in a block, which
 /// prints as an opaque function wherever the result is printed. Don't log it.
 /// No two blocks are equal, so neither are two results that hold such a text.
+///
+/// Read `text` as soon as you have the result, and keep the String, not the
+/// result: a block works only while the code that made it is loaded, so after
+/// this class has been reloaded twice, `text` on an older result raises
+/// `badfun`.
 typed Value subclass: SessionResult
   field: sessionId :: String | Nil = nil
   field: usage :: Dictionary = #{"input" => 0, "output" => 0, "total" => 0}
@@ -25,11 +30,13 @@ typed Value subclass: SessionResult
       transcript: transcript :: String | Nil -> SessionResult =>
     self new: #{#sessionId => sessionId, #usage => usage, #transcript => transcript}
 
-  /// This result, holding `text` (nil for none) as what the agent said.
+  /// This result, holding `text` (nil for none) as what the agent said. With a
+  /// text it equals no other result; compare the fields instead.
   withText: text :: String | Nil -> Self =>
     text isNil ifTrue: [self withTextBlock: nil] ifFalse: [self withTextBlock: [text]]
 
-  /// What the agent said at the end of the latest turn, or nil.
+  /// What the agent said at the end of the latest turn, or nil. Read it at
+  /// once: see the class comment.
   text -> String | Nil =>
     self.textBlock ifNotNil: [:block | ^block value]
     nil
