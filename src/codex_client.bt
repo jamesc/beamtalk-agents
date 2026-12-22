@@ -72,7 +72,7 @@ typed Actor subclass: CodexClient
     #(
       #settings, #startSession, #handleStreamMessage:, #streamStep, #readResponse:timeout:,
       #emitEvent:, #sendJson:, #sendRequest:params:, #nextRequest:params:, #startRequest:params:,
-      #secrets, #writeAtStart:, #sendNotification:params:, #noteUnread:
+      #secrets, #writeAtStart:, #sendNotification:params:, #noteUnread:, #redacted:, #inputRequired:
     )
 
   /// Spawns a new CodexClient actor bound to the given workspace directory.
@@ -80,6 +80,8 @@ typed Actor subclass: CodexClient
   /// `onEvent` gets the app-server's messages as they are, under "raw". They are
   /// agent output and codex's own error texts, so they can hold secrets, the
   /// ends of a rejected API key included: don't log or show them as they are.
+  /// Only the request for user input that ends a turn is without the session's
+  /// secrets.
   class start: workspacePath :: String
       config: config :: Dictionary
       onEvent: callback :: Block(Dictionary, Object) | Nil -> CodexClient =>
@@ -699,16 +701,21 @@ typed Actor subclass: CodexClient
   turnErrorText: msg :: Dictionary -> String =>
     self cleanError: (CodexClient turnErrorOf: msg)
 
-  /// `msg` with its error objects cut down to the cleaned `text`.
+  /// `msg` as an error may hold it: its error objects cut down to the cleaned
+  /// `text`, and the session's secrets removed from the rest.
   withTurnError: msg :: Dictionary text: text :: String -> Dictionary =>
-    (CodexClient turnErrorOf: msg) =:= nil ifTrue: [^msg]
+    (CodexClient turnErrorOf: msg) =:= nil ifTrue: [^self redacted: msg]
     cut := #{"message" => text}
     params := CodexClient paramsOf: msg
     turn := CodexClient turnOf: msg
     (turn at: "error" ifAbsent: [nil]) =:= nil
       ifFalse: [params := params at: "turn" put: (turn at: "error" put: cut)]
     (params at: "error" ifAbsent: [nil]) =:= nil ifFalse: [params := params at: "error" put: cut]
-    msg at: "params" put: params
+    self redacted: (msg at: "params" put: params)
+
+  /// `msg` with the session's secrets removed from all but its `method` and `id`.
+  redacted: msg :: Dictionary -> Dictionary =>
+    ErrorText redactMessage: msg secrets: self secrets keeping: #("method", "id")
 
   /// Approves the request and continues streaming (nil).
   autoApprove: msg :: Dictionary -> Nil =>
@@ -721,8 +728,11 @@ typed Actor subclass: CodexClient
   /// User input required — hard failure.
   inputRequired: msg :: Dictionary -> Result(Dictionary, CodexError) =>
     Logger warn: "codex requires user input, failing turn"
-    self emitEvent: msg
-    Result error: (CodexError turnInputRequired: msg)
+    // The agent may repeat a secret in its question, and the caller is meant to
+    // record the error.
+    asked := self redacted: msg
+    self emitEvent: asked
+    Result error: (CodexError turnInputRequired: asked)
 
   /// Unsupported tool call: answer it and continue streaming (nil).
   rejectToolCall: msg :: Dictionary -> Nil =>
