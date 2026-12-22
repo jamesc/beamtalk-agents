@@ -178,9 +178,9 @@ A value that isn't known fails `startSession` with the kind `invalid_option`.
   dangerous (`rm -rf`).
 - **`/tmp` and `$TMPDIR` aren't writable.** For tools that need a temporary
   directory, set `TMPDIR` in `env` to one in the workspace.
-- **Only the workspace's own `.git` is protected**, so `git commit` there has to
-  be listed. In a repository in a subdirectory the agent can commit, but also
-  change the hooks and settings that git obeys: see
+- **Only the workspace's own `.git` is protected**, so the agent can't commit
+  there. In a repository in a subdirectory it can, but it can also change the hooks
+  and settings that git obeys. Before you list git for either, see
   [Listing git](#listing-git).
 - **An agent can still read** the files of this node's user, Codex's login
   included.
@@ -217,9 +217,18 @@ the sandbox is no denial and has no such event.
 #### Listing git
 
 A listed command runs outside the sandbox, so a listed `git` runs there what the
-agent has put into a repository that it can write, such as a clone in a
-subdirectory. **No listed `git push` is safe in such a repository.** At least turn
-the hooks off:
+agent has put where git looks for it. **To list git is to let the agent run any
+program outside the sandbox, if it wants to.**
+
+**In the workspace's own repository**, whose `.git` is protected, a second
+repository is enough. The agent can create one in the workspace, name a program in
+its `core.fsmonitor`, and have it added as a submodule. `git add .`,
+`git commit -a`, `git status` and `git diff` then look into it and run the program
+(tried with git 2.43 and Codex 0.179.0). `diff.ignoreSubmodules` doesn't prevent
+that, as the agent's `.gitmodules` goes before it.
+
+**In a repository in a subdirectory** the agent can also write to `.git` itself.
+There, at least turn the hooks off:
 
 ```text
 git -c core.hooksPath=/dev/null -C clone push *
@@ -236,9 +245,10 @@ That stops hooks in `.git/hooks` and in a `core.hooksPath` of the repository
   program with nothing planted at all.
 - **Another destination**: the agent can push elsewhere, with your credentials.
 
-To be safe, don't list `git push`. Push from your own code, out of a clone the agent
-can't write: `git fetch <the agent's clone> <branch>` there, then push. With all of
-the above planted in the agent's clone, neither step ran any of it.
+To be safe, don't list git. Clone into a subdirectory, where the agent can commit
+in the sandbox without any listed command. Then push from your own code, out of a
+clone the agent can't write: `git fetch <the agent's clone> <branch>` there, then
+push. With all of the above planted in the agent's clone, neither step ran any of it.
 
 #### What Codex's own files can change
 
