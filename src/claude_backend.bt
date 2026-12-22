@@ -81,7 +81,10 @@ typed Actor subclass: ClaudeBackend
 
   /// Messages that carry agent output.
   class secretSelectors -> List(Symbol) =>
-    #(#handleMessage:, #noteControlResponse:, #startSession, #streamStep, #emitEvent:, #sendJson:)
+    #(
+      #handleMessage:, #noteControlResponse:, #startSession, #secrets, #streamStep, #emitEvent:,
+      #sendJson:
+    )
 
   /// Spawns a new ClaudeBackend actor bound to the given workspace directory.
   class start: workspacePath :: String

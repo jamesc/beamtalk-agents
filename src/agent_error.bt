@@ -9,7 +9,8 @@
 /// `stderr` answers what a CLI that failed wrote to stderr. It may hold secrets
 /// the package can't recognise, so it is in no message, and it is kept in a
 /// block, which prints as an opaque function wherever the error is printed.
-/// Don't log it.
+/// Don't log it. No two blocks are equal, so neither are two errors that hold
+/// such a text.
 typed Value subclass: AgentError
   field: kind :: String = ""
   field: detail :: Printable | Nil = nil

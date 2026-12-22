@@ -52,8 +52,8 @@ typed Actor subclass: CodexClient
   class secretSelectors -> List(Symbol) =>
     #(
       #settings, #startSession, #handleStreamMessage:, #streamStep, #readResponse:timeout:,
-      #emitEvent:, #sendJson:, #sendRequest:params:, #startRequest:params:, #writeAtStart:,
-      #sendNotification:params:
+      #emitEvent:, #sendJson:, #sendRequest:params:, #nextRequest:params:, #startRequest:params:,
+      #secrets, #writeAtStart:, #sendNotification:params:
     )
 
   /// Spawns a new CodexClient actor bound to the given workspace directory.
@@ -336,12 +336,16 @@ typed Actor subclass: CodexClient
 
   /// Allocates a request ID, sends the request, and returns the ID.
   sendRequest: method :: String params: params :: Dictionary -> Integer =>
-    id := self.nextId
-    self.nextId := self.nextId + 1
-    msg := #{"id" => id, "method" => method, "params" => params}
-    Logger debug: "codex >> " ++ method ++ " (id=" ++ id displayString ++ ")"
+    msg := self nextRequest: method params: params
     self sendJson: msg
-    id
+    msg at: "id"
+
+  /// A new request message, with an ID of its own. It is logged as sent.
+  nextRequest: method :: String params: params :: Dictionary -> Dictionary =>
+    id := self.nextId
+    self.nextId := id + 1
+    Logger debug: "codex >> " ++ method ++ " (id=" ++ id displayString ++ ")"
+    #{"id" => id, "method" => method, "params" => params}
 
   /// Sends a notification (no id, no response expected).
   sendNotification: method :: String params: params :: Dictionary -> Nil =>
@@ -417,12 +421,21 @@ typed Actor subclass: CodexClient
   // --- Session startup handshake ---
 
   /// Launches the subprocess and performs the initialize/thread-start handshake.
+  /// A failed start leaves no subprocess behind.
   startSession -> Result(Dictionary, AgentError) =>
     Logger info: "codex session starting" metadata: #{"workspace" => self.workspacePath}
 
     launchResult := self launch
     launchResult isError ifTrue: [^launchResult]
+    [self handshake]
+      on: Error
+      do: [:e |
+        // An `onEvent` block may raise, say.
+        self stopProcess
+        e signal
+      ]
 
+  handshake -> Result(Dictionary, AgentError) =>
     readTimeout := self.readTimeoutMs
 
     // Step 1: initialize request
@@ -446,11 +459,9 @@ typed Actor subclass: CodexClient
 
   /// Sends a request of the handshake and answers its id.
   startRequest: method :: String params: params :: Dictionary -> Integer =>
-    id := self.nextId
-    self.nextId := id + 1
-    Logger debug: "codex >> " ++ method ++ " (id=" ++ id displayString ++ ")"
-    self writeAtStart: #{"id" => id, "method" => method, "params" => params}
-    id
+    msg := self nextRequest: method params: params
+    self writeAtStart: msg
+    msg at: "id"
 
   /// Writes a message of the handshake. A codex that has already exited can't
   /// take it; its exit code and stderr are still there to read, and say more
