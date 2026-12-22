@@ -20,6 +20,17 @@
 /// (proving boot) and the real id is recorded when `streamStep`
 /// sees init.
 ///
+/// Requested and confirmed ids: `startSession` answers
+/// `{"threadId" => id, "confirmed" => Boolean}`. Unconfirmed, the id is only
+/// the one asked for ("" for a new session); `sessionResult sessionId` stays
+/// nil until the CLI's init names the session, which after a resume may be a
+/// different id. A resume the CLI rejects is a ClaudeError of kind
+/// "unknown_session", from `startSession` or `streamStep`, so the caller can
+/// start a new session.
+///
+/// A `result` message fails the turn when its `is_error` is true, whatever its
+/// `subtype` (the CLI reports API errors as `success`).
+///
 /// Permission policy is configuration, not hardcoded: `mode` selects the
 /// CLI `--permission-mode`; `allowedTools`/`disallowedTools` scope it; the
 /// control handler denies anything disallowed, allows what the mode or the
@@ -256,6 +267,33 @@ typed Actor subclass: ClaudeBackend
       _ -> "non-object"
     ]
 
+  // --- Failed results ---
+
+  /// True for a `result` message that reports a failure.
+  class isFailure: msg :: Dictionary -> Boolean =>
+    ((msg at: "type" ifAbsent: [nil]) =:= "result") and: [
+      subtype := msg at: "subtype" ifAbsent: [nil]
+      (msg at: "is_error" ifAbsent: [false]) =:= true
+        or: [subtype =/= nil and: [subtype =/= "success"]]
+    ]
+
+  /// True for the `result` of a `--resume` naming a session the CLI doesn't have.
+  class isUnknownSession: msg :: Dictionary -> Boolean =>
+    (msg at: "startup_failure_reason" ifAbsent: [nil]) =:= "resume_target_not_found"
+      or: [(self errorText: msg) includesSubstring: "No conversation found with session ID"]
+
+  /// What the CLI said went wrong: its `errors`, else its `result` text.
+  class errorText: msg :: Dictionary -> String =>
+    errors := (msg at: "errors" ifAbsent: [nil]) match: [
+      list :: List -> (list collect: [:e :: Object | e displayString]);
+      _ -> #()
+    ]
+    errors isEmpty ifFalse: [^errors join: "; "]
+    (msg at: "result" ifAbsent: [nil]) match: [
+      s :: String -> s;
+      _ -> ""
+    ]
+
   /// Opens the `claude` subprocess and sets self.proc.
   launch -> Result(Nil, ClaudeError) =>
     self removeMcpConfig
@@ -383,11 +421,20 @@ typed Actor subclass: ClaudeBackend
         self removeMcpConfig
         Logger info: "claude session ready" metadata: #{"sessionId" => (LogSafe id: sid)}
         self emitEvent: msg
-        ^Result ok: #{"threadId" => sid}
+        ^Result ok: #{"threadId" => sid, "confirmed" => true}
       ]
     ]
     self emitEvent: msg
-    Result ok: #{"threadId" => self bootThreadId}
+    // A CLI that fails before any turn (a rejected resume, say) says so here.
+    (ClaudeBackend isFailure: msg) ifTrue: [^self startFailed: msg]
+    Result ok: #{"threadId" => self bootThreadId, "confirmed" => false}
+
+  startFailed: msg :: Dictionary -> Result(Dictionary, ClaudeError) =>
+    Logger error: "claude session failed to start"
+    self stopProcess
+    error := self resultError: msg
+    error kind =:= "unknown_session" ifTrue: [^Result error: error]
+    Result error: (ClaudeError startupFailed: "boot" detail: error)
 
   /// Session handle until init arrives: the resume id when resuming
   /// (it IS the session handle), else "" — the real id is recorded
@@ -428,6 +475,8 @@ typed Actor subclass: ClaudeBackend
       sid isNil ifFalse: [self.sessionId := sid]
       self removeMcpConfig
       Logger info: "claude session ready" metadata: #{"sessionId" => (LogSafe id: sid)}
+      (sid =/= nil and: [self.resumeSessionId =/= nil and: [sid =/= self.resumeSessionId]])
+        ifTrue: [Logger warn: "claude resumed under a different session id"]
     ]
     // system/assistant/user/stream_event and anything else:
     // observable, never terminal.
@@ -439,20 +488,37 @@ typed Actor subclass: ClaudeBackend
     #{?"subtype" => rawSubtype} := msg
     subtype := rawSubtype ifNil: ["success"]
     self emitEvent: msg
-    subtype match: [
-      "success" -> (self turnCompleted: msg);
-      _ -> (self turnFailed: msg subtype: subtype)
+    (ClaudeBackend isFailure: msg)
+      ifTrue: [self turnFailed: msg subtype: subtype]
+      ifFalse: [self turnCompleted: msg]
+
+  /// The error a failed `result` message stands for, with the session's secrets
+  /// removed from the CLI's text.
+  resultError: msg :: Dictionary -> ClaudeError =>
+    secrets := ErrorText
+      secretsIn: self.env
+      mcpServers: self.mcpServers
+      inherited: #("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+    text := ErrorText clean: (ClaudeBackend errorText: msg) secrets: secrets
+    safe := msg
+    (msg at: "result" ifAbsent: [nil]) match: [
+      raw :: String -> (safe := safe at: "result" put: (ErrorText clean: raw secrets: secrets));
+      _ -> nil
     ]
+    (msg includesKey: "errors") ifTrue: [safe := safe at: "errors" put: #(text)]
+    (ClaudeBackend isUnknownSession: msg)
+      ifTrue: [ClaudeError unknownSession: text message: safe]
+      ifFalse: [ClaudeError turnFailed: safe detail: text]
 
   /// Result for a successful `result` message.
   turnCompleted: msg :: Dictionary -> Result(Dictionary, AgentError) =>
     Logger info: "claude turn completed"
     Result ok: #{"status" => "completed", "message" => msg}
 
-  /// Error result for a non-success `result` message.
+  /// Error result for a failed `result` message.
   turnFailed: msg :: Dictionary subtype: subtype :: Object -> Result(Dictionary, AgentError) =>
     Logger error: "claude turn failed" metadata: #{"subtype" => (ClaudeBackend logWord: subtype)}
-    Result error: (ClaudeError turnFailed: msg)
+    Result error: (self resultError: msg)
 
   // --- Control channel (permission prompts) ---
 
