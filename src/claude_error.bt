@@ -48,7 +48,11 @@ typed AgentError subclass: ClaudeError
   class turnCancelled: msg :: Dictionary -> ClaudeError =>
     self new: #{#kind => "turn_cancelled", #message => msg}
 
-  class turnTimeout -> ClaudeError => self new: #{#kind => "turn_timeout"}
+  class turnTimeout -> ClaudeError => self turnTimeoutUnread: 0
+
+  /// The turn limit was reached, after `unread` lines that could not be read.
+  class turnTimeoutUnread: unread :: Integer -> ClaudeError =>
+    self new: #{#kind => "turn_timeout", #detail => (self unreadDetail: unread)}
 
   class turnInputRequired: msg :: Dictionary -> ClaudeError =>
     self new: #{#kind => "turn_input_required", #message => msg}

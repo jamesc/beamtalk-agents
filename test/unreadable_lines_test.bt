@@ -1,0 +1,223 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// A line of JSON with a lone surrogate escape is still read, and a line that
+// can't be read at all is reported: warned about once a turn, and counted in
+// the turn-limit error.
+
+TestCase subclass: UnreadableLinesTest
+
+  testClaudeReadsLinesWithSurrogateEscapes =>
+    cases := self cases
+    lines := cases
+      inject: #(self claudeBooted)
+      into: [:acc :each |
+        #{#escape => escape} := each
+        acc add: (self claudeResult: "a" ++ escape ++ "b")
+      ]
+    dir := self fake: "surrogate-claude" lines: lines
+    backend := ClaudeBackend start: dir config: (self configIn: dir) onEvent: nil
+    self assert: backend startSession isOk
+    cases do: [:each |
+      #{#text => text} := each
+      self assert: (backend startTurn: "" prompt: "p" title: "T") isOk
+      self assert: (self drain: backend) isOk
+      self assert: backend sessionResult text equals: "a" ++ text ++ "b"
+    ]
+    backend stop
+
+  testCodexReadsLinesWithSurrogateEscapes =>
+    cases := self cases
+    lines := self codexHandshake
+    turn := 3
+    cases do: [:each |
+      #{#escape => escape} := each
+      lines := lines add: (self codexAnswer: turn)
+        |> add: (self codexMessage: "a" ++ escape ++ "b")
+        |> add: self codexCompleted
+      turn := turn + 1
+    ]
+    dir := self fake: "surrogate-codex" lines: lines
+    client := CodexClient start: dir config: (self configIn: dir) onEvent: nil
+    self assert: client startSession isOk
+    cases do: [:each |
+      #{#text => text} := each
+      self assert: (client startTurn: "t" prompt: "p" title: "T") isOk
+      self assert: (self drain: client) isOk
+      self assert: client sessionResult text equals: "a" ++ text ++ "b"
+    ]
+    client stop
+
+  testALineOfSeveralMegabytesIsRepaired =>
+    filler := (Erlang binary) copy: "\\n\\\\\\ud83d\\ude00" with: 200000
+    line := "\{""k"":""" ++ filler asStringUnchecked ++ "\\ud800""}"
+    value :: Dictionary(String, String) := (CliText json: line) unwrap
+    self assert: ((value at: "k") endsWith: "😀�")
+
+  testClaudeReportsLinesItCouldNotRead =>
+    dir := self
+      fake: "unread-claude"
+      lines: #(
+        self claudeBooted,
+        "  \{""type"":""assistant"",",
+        "npm warn something",
+        "[1,",
+        "\{""type"":""PLANTED_OUTPUT",
+        self claudeResult: "one",
+        "\{oops",
+        self claudeResult: "two",
+        self claudeResult: "three"
+      )
+    backend := ClaudeBackend start: dir config: (self configIn: dir) onEvent: nil
+    self assert: backend startSession isOk
+    log := self
+      warningsIn: "unread-claude-log"
+      during: [
+        self runTurn: backend session: ""
+        self assert: backend turnTimeout detail equals: "2 lines from the CLI could not be read"
+        self runTurn: backend session: ""
+        self assert: backend turnTimeout detail equals: "1 line from the CLI could not be read"
+        self runTurn: backend session: ""
+        self assert: backend turnTimeout detail equals: nil
+      ]
+    self assert: (log split: "could not read a line") size equals: 3
+    self deny: (log includesSubstring: "PLANTED_OUTPUT")
+    backend stop
+
+  testCodexReportsLinesItCouldNotRead =>
+    dir := self
+      fake: "unread-codex"
+      lines: self codexHandshake ++ #(
+          // Before the answer to `turn/start`, and after it.
+          "  \{""method"":",
+          self codexAnswer: 3,
+          "WARN something",
+          "\{""method"":""PLANTED_OUTPUT",
+          self codexCompleted,
+          self codexAnswer: 4,
+          "\{oops",
+          self codexCompleted,
+          self codexAnswer: 5,
+          self codexCompleted
+        )
+    client := CodexClient start: dir config: (self configIn: dir) onEvent: nil
+    self assert: client startSession isOk
+    log := self
+      warningsIn: "unread-codex-log"
+      during: [
+        self runTurn: client session: "t"
+        self assert: client turnTimeout detail equals: "2 lines from the CLI could not be read"
+        self runTurn: client session: "t"
+        self assert: client turnTimeout detail equals: "1 line from the CLI could not be read"
+        self runTurn: client session: "t"
+        self assert: client turnTimeout detail equals: nil
+      ]
+    self assert: (log split: "could not read a line") size equals: 3
+    self deny: (log includesSubstring: "PLANTED_OUTPUT")
+    client stop
+
+  // --- helpers ---
+
+  /// JSON string escapes, and the text each stands for. Every one is tried as
+  /// it is, and with a lone surrogate after it so that the line needs repair.
+  cases -> List =>
+    plain := #(
+      {"\\ud800", "�"},
+      {"\\\\ud800", "\\ud800"},
+      {"\\\\\\ud800", "\\�"},
+      {"\\ud83d\\ude00", "😀"},
+      {"\\ud800\\ud83d\\ude00", "�😀"},
+      {"\\ude00\\ud83d", "��"},
+      {"\\ud83d\\\\ude00", "�\\ude00"},
+      {"\\uDBFF\\uDFFF\\uD800", "􏿿�"}
+    )
+    plain
+      inject: #()
+      into: [:acc :each |
+        {escape, text} := each
+        acc add: #{#escape => escape, #text => text}
+          |> add: #{#escape => escape ++ "-\\udc00", #text => text ++ "-�"}
+      ]
+
+  claudeBooted -> String =>
+    Json generate: #{"type" => "control_response", "response" => #{}}
+
+  /// A successful `result` whose text is the JSON string body `body`.
+  claudeResult: body :: String -> String =>
+    "\{""type"":""result"",""is_error"":false,""result"":""" ++ body ++ """}"
+
+  codexHandshake -> List(String) =>
+    #("\{""id"":1,""result"":\{}}", "\{""id"":2,""result"":\{""thread"":\{""id"":""t""}}}")
+
+  codexAnswer: id :: Integer -> String =>
+    "\{""id"":{id},""result"":\{""turn"":\{""id"":""u""}}}"
+
+  codexMessage: body :: String -> String =>
+    "\{""method"":""item/completed"",""params"":\{""item"":\{""type"":""agentMessage"",""text"":"""
+      ++ body ++ """}}}"
+
+  codexCompleted -> String =>
+    "\{""method"":""turn/completed"",""params"":\{""turn"":\{""status"":""completed""}}}"
+
+  runTurn: backend session: session :: String =>
+    self assert: (backend startTurn: session prompt: "p" title: "T") isOk
+    self assert: (self drain: backend) isOk
+
+  /// Steps `backend` until the turn ends (bounded: each step blocks at most 1s).
+  drain: backend =>
+    outcome := nil
+    steps := 0
+    [outcome isNil and: [steps < 30]] whileTrue: [
+      outcome := backend streamStep
+      steps := steps + 1
+    ]
+    self assert: outcome isNil equals: false
+    outcome
+
+  configIn: dir :: String -> Dictionary =>
+    command := System osFamily =:= "win32" ifTrue: [dir ++ "/fake.cmd"] ifFalse: [dir ++ "/fake.es"]
+    #{"command" => command}
+
+  freshDir: name :: String -> String =>
+    dir := (File absolutePath: "target/bt-test-tmp/" ++ name) unwrap
+    File deleteAll: dir
+    File mkdirAll: dir
+    dir
+
+  /// Writes a fake CLI that prints `lines`, then reads stdin until it closes,
+  /// and answers its directory.
+  fake: name :: String lines: lines :: List(String) -> String =>
+    dir := self freshDir: name
+    File writeAll: dir ++ "/lines.txt" contents: (lines join: "\n") ++ "\n"
+    source := "#!/usr/bin/env escript\n" ++ "main(_) ->\n"
+      ++ "    Dir = filename:dirname(escript:script_name()),\n"
+      ++ "    \{ok, Bytes} = file:read_file(filename:join(Dir, ""lines.txt"")),\n"
+      ++ "    ok = io:setopts([\{encoding, latin1}]),\n"
+      ++ "    ok = file:write(standard_io, Bytes),\n" ++ "    drain().\n\n" ++ "drain() ->\n"
+      ++ "    case io:get_line('') of\n" ++ "        eof -> ok;\n" ++ "        \{error, _} -> ok;\n"
+      ++ "        _ -> drain()\n" ++ "    end.\n"
+    File writeAll: dir ++ "/fake.es" contents: source
+    System osFamily =:= "win32"
+      ifTrue: [
+        File writeAll: dir ++ "/fake.cmd" contents: "@echo off\r\nescript ""%~dp0fake.es"" %*\r\n"
+      ]
+      ifFalse: [(Erlang file) change_mode: dir ++ "/fake.es" mode: 493]
+    dir
+
+  /// What is logged at warning level or above while `block` runs.
+  warningsIn: name :: String during: block :: Block(Object) -> String =>
+    path := (self freshDir: name) ++ "/log.txt"
+    handler := #agents_unread_capture
+    (Erlang logger)
+      add_handler: handler
+      module: #logger_std_h
+      config: #{
+        #level => #warning,
+        // An atom: a String nested in a map reaches OTP as a tagged tuple.
+        #config => #{#file => (Erlang erlang binary_to_atom: path)}
+      }
+    block ensure: [
+      Erlang logger_std_h filesync: handler
+      (Erlang logger) remove_handler: handler
+    ]
+    (File readAll: path) unwrap

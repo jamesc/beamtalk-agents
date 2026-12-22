@@ -79,13 +79,16 @@ typed Actor subclass: ClaudeBackend
 
   state: lastMessage :: String | Nil = nil
 
+  /// Lines of the turn that is running that should have been JSON and weren't read.
+  state: unreadLines :: Integer = 0
+
   class secretState -> List(Symbol) => #(#env, #mcpServers, #lastMessage)
 
   /// Messages that carry agent output.
   class secretSelectors -> List(Symbol) =>
     #(
       #handleMessage:, #noteControlResponse:, #startSession, #secrets, #streamStep, #emitEvent:,
-      #sendJson:
+      #sendJson:, #noteUnread:
     )
 
   /// Spawns a new ClaudeBackend actor bound to the given workspace directory.
@@ -407,7 +410,7 @@ typed Actor subclass: ClaudeBackend
       reason := ClaudeBackend failureReason: stderr
       ^Result error: ((ClaudeError portExit: exitCode reason: reason) withStderr: stderr)
     ]
-    parsed := [Json parse: (CliText valid: line)] on: Error do: [:e | Result error: e message]
+    parsed := CliText json: line
     label := parsed match: [
       Result ok: value -> (ClaudeBackend logLabel: value);
       Result error: _ -> "non-JSON"
@@ -417,10 +420,23 @@ typed Actor subclass: ClaudeBackend
       ifOk: [:value |
         value match: [
           _d :: Dictionary -> parsed;
-          _ -> nil
+          _ -> (self noteUnread: line)
         ]
       ]
-      ifError: [:_e | nil]
+      ifError: [:_e | self noteUnread: line]
+
+  /// Counts a dropped line that was meant to be a JSON object. The turn's first
+  /// is warned about; only the size of a line is logged.
+  noteUnread: line :: Binary -> Nil =>
+    (CliText isObjectLine: line) ifFalse: [
+      Logger debug: (LogSafe line: "claude non-JSON line, skipping" bytes: line)
+      ^nil
+    ]
+    self.unreadLines := self.unreadLines + 1
+    self.unreadLines =:= 1
+      ifTrue: [Logger warn: (LogSafe line: "claude could not read a line, dropping it" bytes: line)]
+      ifFalse: [Logger debug: (LogSafe line: "claude dropped another line" bytes: line)]
+    nil
 
   // --- Session startup handshake ---
 
@@ -546,6 +562,7 @@ typed Actor subclass: ClaudeBackend
       title: title :: String -> Result(Dictionary, AgentError) =>
     Logger info: "claude turn starting" metadata: #{"title" => title}
     self.lastMessage := nil
+    self.unreadLines := 0
     self sendJson: #{"type" => "user", "message" => #{"role" => "user", "content" => prompt}}
     Result ok: #{"sessionId" => self.sessionId}
 
@@ -745,7 +762,7 @@ typed Actor subclass: ClaudeBackend
   // --- Subprocess lifecycle ---
 
   /// Timeout error in this backend's taxonomy (AgentBackend seam).
-  turnTimeout -> AgentError => ClaudeError turnTimeout
+  turnTimeout -> AgentError => ClaudeError turnTimeoutUnread: self.unreadLines
 
   terminate: _reason :: Object -> Nil => self stopProcess
 
