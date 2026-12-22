@@ -40,16 +40,8 @@ TestCase subclass: ClaudeBackendIntegrationTest
       config: #{"command" => "claude", "permissionMode" => "dontAsk", "readTimeoutMs" => 30000}
       onEvent: nil
     patient := self patient: backend
-    sessionResult := [patient startSession]
-      on: Error
-      do: [:e |
-        self stopPatient: patient backend: backend
-        ^self skip: "claude session raised: " ++ e displayString
-      ]
-    sessionResult isError ifTrue: [
-      self stopPatient: patient backend: backend
-      ^self skip: "claude session error"
-    ]
+    sessionResult := patient startSession
+    // Needs no hook, sign-in or model call, so an error here is a failure.
     data := self assertOk: sessionResult
     // Fresh session: no init yet (it arrives after the first user
     // message), so the handle is "" — but it must be present.

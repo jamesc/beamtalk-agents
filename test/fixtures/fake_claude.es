@@ -1,0 +1,65 @@
+#!/usr/bin/env escript
+%% Copyright 2026 James Casey
+%% SPDX-License-Identifier: Apache-2.0
+%%
+%% A fake `claude` CLI, set up by fake_claude.bt through script.json (next to
+%% this file). Like the real one (2.1.354) it prints nothing of its own accord:
+%% it answers an `initialize` control request, and prints its turn lines at
+%% each user message. Records argv.txt, mcp.txt and stdin.txt in its directory.
+
+main(Args) ->
+    Dir = filename:dirname(escript:script_name()),
+    ok = file:write_file(filename:join(Dir, "argv.txt"), [[A, $\n] || A <- Args]),
+    record_mcp(Dir, Args),
+    {ok, Bin} = file:read_file(filename:join(Dir, "script.json")),
+    Script = json:decode(Bin),
+    print(maps:get(<<"boot">>, Script)),
+    case maps:get(<<"exit">>, Script) of
+        null ->
+            loop(filename:join(Dir, "stdin.txt"), Script);
+        Code ->
+            %% init:stop flushes stdout; halt may not.
+            init:stop(Code),
+            timer:sleep(infinity)
+    end.
+
+loop(Out, Script) ->
+    case io:get_line('') of
+        eof -> ok;
+        {error, _} -> ok;
+        Line ->
+            Bin = unicode:characters_to_binary(Line),
+            ok = file:write_file(Out, Bin, [append]),
+            answer(json:decode(Bin), Script),
+            loop(Out, Script)
+    end.
+
+answer(#{<<"type">> := <<"control_request">>, <<"request_id">> := Id,
+         <<"request">> := #{<<"subtype">> := <<"initialize">>}}, Script) ->
+    case maps:get(<<"initialize">>, Script) of
+        <<"success">> ->
+            respond(#{subtype => success, request_id => Id,
+                      response => #{account => #{email => <<"PLANTED_ACCOUNT">>}}});
+        <<"error">> ->
+            respond(#{subtype => error, request_id => Id, error => <<"PLANTED_ERROR">>});
+        <<"none">> ->
+            ok
+    end;
+answer(#{<<"type">> := <<"user">>}, Script) ->
+    print(maps:get(<<"turn">>, Script));
+answer(_, _) ->
+    ok.
+
+respond(Response) ->
+    print([iolist_to_binary(json:encode(#{type => control_response, response => Response}))]).
+
+print(Lines) ->
+    io:put_chars([[L, $\n] || L <- Lines]).
+
+record_mcp(Dir, ["--mcp-config", Path | _]) ->
+    {ok, Json} = file:read_file(Path),
+    {ok, Info} = file:read_file_info(Path),
+    Mode = element(8, Info) band 8#777,
+    ok = file:write_file(filename:join(Dir, "mcp.txt"), io_lib:format("mode=~.8B ~s", [Mode, Json]));
+record_mcp(Dir, [_ | Rest]) -> record_mcp(Dir, Rest);
+record_mcp(_, []) -> ok.

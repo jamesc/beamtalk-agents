@@ -1,0 +1,42 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// FakeClaude — writes a fake `claude` CLI (`fake_claude.es`) for a test.
+///
+/// By default it behaves like the real CLI without a SessionStart hook: silent
+/// until the first message, but it answers an `initialize` control request.
+/// `script` changes that; all keys are optional:
+/// - `#boot`: lines printed at boot, as SessionStart hooks cause.
+/// - `#turn`: lines printed at each user message.
+/// - `#exit`: exit with this code after the boot lines.
+/// - `#initialize`: "success" (default), "error", or "none" (no answer).
+///
+/// The fake records `argv.txt`, `mcp.txt` (the `--mcp-config` file and its
+/// mode) and `stdin.txt` in its directory.
+Object subclass: FakeClaude
+
+  /// Writes the fake into `dir` (created fresh). Answers the path to execute.
+  class in: dir :: String script: script :: Dictionary -> String =>
+    File deleteAll: dir
+    (File mkdirAll: dir) unwrap
+    (File
+      writeAll: dir ++ "/script.json"
+      contents: (Json generate: #{
+        "boot" => (script at: #boot ifAbsent: [#()]),
+        "turn" => (script at: #turn ifAbsent: [#()]),
+        "exit" => (script at: #exit ifAbsent: [nil]),
+        "initialize" => (script at: #initialize ifAbsent: ["success"])
+      }
+      )
+    ) unwrap
+    source := (File readAll: "test/fixtures/fake_claude.es") unwrap
+    fake := dir ++ "/fake.es"
+    (File writeAll: fake contents: source) unwrap
+    // A shebang means nothing on Windows: a `.cmd` launcher runs it there.
+    System osFamily =:= "win32" ifTrue: [
+      (File writeAll: dir ++ "/fake.cmd" contents: "@echo off\r\nescript ""%~dp0fake.es"" %*\r\n"
+      ) unwrap
+      ^dir ++ "/fake.cmd"
+    ]
+    Erlang file change_mode: fake mode: 493
+    fake
