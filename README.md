@@ -138,6 +138,14 @@ The session's secrets are replaced with `[redacted]` in the event and in
 `permission_denials`, the same ones as in error texts. A secret the session
 doesn't know of stays, and other events are passed on as the CLI wrote them.
 
+#### Questions for the user
+
+A turn in which the agent asks the user something ends with an error of kind
+`turn_input_required`. Both backends remove the session's secrets from the
+request, in its event and in the error's `message`, and from the `message` of a
+failed or cancelled turn's error. Other events that quote the question (the
+`assistant` message that calls `AskUserQuestion`, say) are not changed.
+
 ### Codex
 
 `CodexClient` has no such limits. It always asks for the sandbox policy

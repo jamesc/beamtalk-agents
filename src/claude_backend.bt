@@ -119,7 +119,9 @@ typed Actor subclass: ClaudeBackend
   /// `onEvent` gets the CLI's events as they are, under "raw". They are agent
   /// output and the CLI's own error texts, so they can hold secrets, the ends
   /// of a rejected API key included: don't log or show them as they are. Only
-  /// what they say of denied tools is without the session's secrets.
+  /// what they say of denied tools, and the `AskUserQuestion` request that ends a
+  /// turn, are without the session's secrets (the CLI's other events that quote
+  /// the question are not).
   class start: workspacePath :: String
       config: config :: Dictionary
       onEvent: callback :: Block(Dictionary, Object) | Nil -> ClaudeBackend =>
@@ -760,11 +762,11 @@ typed Actor subclass: ClaudeBackend
       inherited: #("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
 
   /// The error a failed `result` message stands for, with the session's secrets
-  /// removed from the CLI's text.
+  /// removed from the CLI's text and from the message it holds.
   resultError: msg :: Dictionary -> ClaudeError =>
     secrets := self secrets
     text := ErrorText clean: (ClaudeBackend errorText: msg) secrets: secrets
-    safe := msg
+    safe := ErrorText redactMessage: msg secrets: secrets keeping: #("type", "subtype")
     (msg at: "result" ifAbsent: [nil]) match: [
       raw :: String -> (safe := safe at: "result" put: (ErrorText clean: raw secrets: secrets));
       _ -> nil
@@ -850,9 +852,15 @@ typed Actor subclass: ClaudeBackend
         denyResponse: requestId
         message: "No user available to answer questions."
       )
-      self emitEvent: request
+      // The agent may repeat a secret in its question, and the caller is meant
+      // to record the error.
+      asked := ErrorText
+        redactMessage: request
+        secrets: self secrets
+        keeping: #("subtype", "tool_name")
+      self emitEvent: asked
       self emitDenied: toolName toolUseId: toolUseId input: input
-      ^Result error: (ClaudeError turnInputRequired: request)
+      ^Result error: (ClaudeError turnInputRequired: asked)
     ]
     decision := ClaudeBackend
       decidePermission: toolName

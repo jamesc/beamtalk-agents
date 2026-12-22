@@ -88,6 +88,50 @@ TestCase subclass: ClaudeDenialTest
     self assert: (error message at: "permission_denials") equals: #(self cleanDenial)
     self deny: (error printString includesSubstring: "PLANTED")
 
+  testAQuestionIsPassedOnWithoutSecrets =>
+    results := self
+      run: #(self ask: "AskUserQuestion" input: (self question: "PLANTED_ENV" or: "PLANTED_MCP"))
+      config: #{}
+    asked := (results at: #events)
+      detect: [:e | ((e at: "raw") at: "subtype" ifAbsent: [nil]) =:= "can_use_tool"]
+    error := (results at: #outcome) error
+    self assert: error kind equals: "turn_input_required"
+    // Booleans first: a failed `equals:` would print what it got.
+    self deny: (asked printString includesSubstring: "PLANTED")
+    self deny: (error printString includesSubstring: "PLANTED")
+    self deny: (error displayString includesSubstring: "PLANTED")
+    expected := #{
+      "subtype" => "can_use_tool",
+      "tool_name" => "AskUserQuestion",
+      "input" => (self question: "[redacted]" or: "[redacted]"),
+      "tool_use_id" => "toolu_1"
+    }
+    self assert: (asked at: "raw") equals: expected
+    self assert: error message equals: expected
+
+  /// A secret that is a word of the protocol's own leaves the protocol's names
+  /// and its `subtype` and `tool_name` as they are.
+  testASecretThatIsAProtocolWordLeavesTheQuestionsShape =>
+    results := self
+      run: #(self ask: "AskUserQuestion" input: #{"questions" => #()})
+      config: #{"env" => #{"A" => "can_use_tool", "B" => "AskUserQuestion", "C" => "input"}}
+    message := (results at: #outcome) error message
+    self assert: (message at: "subtype") equals: "can_use_tool"
+    self assert: (message at: "tool_name") equals: "AskUserQuestion"
+    self assert: (message includesKey: "input")
+
+  testTheErrorOfAFailedTurnHoldsNoSecretInAnyField =>
+    failed := Json generate: #{
+      "type" => "result",
+      "subtype" => "error_during_execution",
+      "result" => "PLANTED_ENV",
+      "structured_output" => #{"note" => "PLANTED_MCP"}
+    }
+    error := ((self run: #(failed) config: #{}) at: #outcome) error
+    self deny: (error printString includesSubstring: "PLANTED")
+    self assert: (error message at: "structured_output") equals: #{"note" => "[redacted]"}
+    self assert: (error message at: "subtype") equals: "error_during_execution"
+
   testAResultWithoutDenialsIsUnchanged =>
     line := Json generate: #{"type" => "result", "subtype" => "success"}
     events := self eventsOf: #(line)
@@ -130,6 +174,18 @@ TestCase subclass: ClaudeDenialTest
       "command" => "curl -H [redacted] x",
       "edits" => #(#{"new" => "[redacted]"}, "[redacted]"),
       "[redacted]" => 1
+    }
+
+  /// An `AskUserQuestion` input that repeats `first` and `second`.
+  question: first :: String or: second :: String -> Dictionary =>
+    #{
+      "questions" => #(
+        #{
+          "question" => "Should I use " ++ first ++ " for the deploy?",
+          "header" => "Token",
+          "options" => #(#{"label" => second, "description" => "Keep the old one"})
+        }
+      )
     }
 
   denial -> Dictionary =>

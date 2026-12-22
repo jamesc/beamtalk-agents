@@ -54,6 +54,21 @@ Object subclass: ErrorText
     result := result replaceAllRegex: "sk-[A-Za-z0-9_-]\{8,}" with: "[redacted]"
     self redactQuotedKey: result
 
+  /// A CLI's protocol message as it may be recorded: each field as
+  /// `redactIn:secrets:` leaves it, except those named in `keeping`, whose
+  /// values are the protocol's own words. The names of the message's fields are
+  /// the protocol's too, and stay.
+  class redactMessage: message :: Dictionary
+      secrets: secrets :: List
+      keeping: keeping :: List(String) -> Dictionary =>
+    message keys
+      inject: message
+      into: [:done :: Dictionary :name :: Object |
+        (keeping includes: name)
+          ifTrue: [done]
+          ifFalse: [done at: name put: (self redactIn: (message at: name) secrets: secrets)]
+      ]
+
   /// A value read from JSON with every string in it, the keys of its objects
   /// included, as `redact:secrets:` leaves it. No entry is lost: of keys that
   /// come out the same, the later ones get a number.
