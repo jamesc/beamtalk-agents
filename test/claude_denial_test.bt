@@ -104,6 +104,16 @@ TestCase subclass: ClaudeDenialTest
         "l" => #(1.5, "[redacted]", #("a [redacted] b"))
       }
 
+  testRedactInKeepsEveryEntryWhenKeysComeOutTheSame =>
+    value := #{"sk-aaaaaaaa1" => 1, "sk-bbbbbbbb2" => 2, "[redacted]" => 3, "SECRET" => 4}
+    redacted := ErrorText redactIn: value secrets: #("SECRET")
+    self
+      assert: redacted keys asSet
+      equals: #("[redacted]", "[redacted] 2", "[redacted] 3", "[redacted] 4") asSet
+    self
+      assert: redacted values asSet
+      equals: #(1, 2, 3, 4) asSet
+
   // --- helpers ---
 
   /// An input with a secret of `env` and one of an MCP server, at every depth,

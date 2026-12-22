@@ -55,7 +55,8 @@ Object subclass: ErrorText
     self redactQuotedKey: result
 
   /// A value read from JSON with every string in it, the keys of its objects
-  /// included, as `redact:secrets:` leaves it.
+  /// included, as `redact:secrets:` leaves it. No entry is lost: of keys that
+  /// come out the same, the later ones get a number.
   class redactIn: value :: Object secrets: secrets :: List -> Object =>
     value match: [
       s :: String -> (self redact: s secrets: secrets);
@@ -65,12 +66,22 @@ Object subclass: ErrorText
           inject: #{}
           into: [:done :: Dictionary :key :: Object |
             done
-              at: (self redactIn: key secrets: secrets)
+              at: (self freeKey: (self redactIn: key secrets: secrets) in: done)
               put: (self redactIn: (d at: key) secrets: secrets)
           ]
         );
       other -> other
     ]
+
+  /// `key`, with a number after it if `done` has it already.
+  class freeKey: key :: Object in: done :: Dictionary -> Object =>
+    free := key
+    number := 2
+    [done includesKey: free] whileTrue: [
+      free := "{key} {number}"
+      number := number + 1
+    ]
+    free
 
   /// `text` with whatever follows "Incorrect API key provided:" removed, up to
   /// where the sentence known to follow it starts, or else the end of the
