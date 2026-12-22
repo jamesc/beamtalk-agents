@@ -15,17 +15,18 @@ TestCase subclass: FailedTurnTest
         "env" => #{"API_KEY" => "PLANTED_ENV"},
         "mcpServers" => #{"s" => #{"headers" => #{"Authorization" => "Bearer PLANTED_MCP"}}}
       }
-      printing: #(
-        self boot,
-        self json: #{
-          "type" => "result",
-          "subtype" => "success",
-          "is_error" => true,
-          "result" => "401 invalid key PLANTED_ENV PLANTED_MCP sk-ant-PLANTED0123456789"
-        }
-      )
+      script: #{
+        #turn => #(
+          self json: #{
+            "type" => "result",
+            "subtype" => "success",
+            "is_error" => true,
+            "result" => "401 invalid key PLANTED_ENV PLANTED_MCP sk-ant-PLANTED0123456789"
+          }
+        )
+      }
     self assert: backend startSession isOk
-    outcome := self drain: backend
+    outcome := self runTurn: backend
     self assert: outcome error kind equals: "turn_failed"
     self assert: (outcome error displayString includesSubstring: "401 invalid key")
     self assertNoSecretIn: outcome error displayString
@@ -36,26 +37,28 @@ TestCase subclass: FailedTurnTest
     backend := self
       claude: "claude-ok"
       config: #{}
-      printing: #(
-        self boot,
-        self json: #{"type" => "result", "subtype" => "success", "is_error" => false}
-      )
+      script: #{
+        #turn => #(self json: #{"type" => "result", "subtype" => "success", "is_error" => false})
+      }
     self assert: backend startSession isOk
-    self assert: ((self drain: backend) unwrap at: "status") equals: "completed"
+    self assert: ((self runTurn: backend) unwrap at: "status") equals: "completed"
     backend stop
 
   testClaudeResultErrorAsFirstEventFailsStartSession =>
     backend := self
       claude: "claude-first-error"
       config: #{}
-      printing: #(
-        self json: #{
-          "type" => "result",
-          "subtype" => "success",
-          "is_error" => true,
-          "result" => "Invalid API key"
-        }
-      )
+      script: #{
+        #exit => 1,
+        #boot => #(
+          self json: #{
+            "type" => "result",
+            "subtype" => "success",
+            "is_error" => true,
+            "result" => "Invalid API key"
+          }
+        )
+      }
     opened := backend startSession
     self assert: opened isError
     self assert: opened error kind equals: "startup_failed"
@@ -66,7 +69,7 @@ TestCase subclass: FailedTurnTest
     backend := self
       claude: "claude-unknown"
       config: #{"resumeSessionId" => "gone"}
-      printing: #(self unknownSession)
+      script: #{#boot => #(self unknownSession), #exit => 1}
     opened := backend startSession
     self assert: opened isError
     self assert: opened error kind equals: "unknown_session"
@@ -79,7 +82,7 @@ TestCase subclass: FailedTurnTest
     backend := self
       claude: "claude-unknown-late"
       config: #{"resumeSessionId" => "gone"}
-      printing: #(self boot, self unknownSession)
+      script: #{#boot => #(self hookStarted, self unknownSession), #exit => 1}
     self assert: backend startSession isOk
     self assert: (self drain: backend) error kind equals: "unknown_session"
     self assert: backend sessionResult sessionId equals: nil
@@ -89,14 +92,15 @@ TestCase subclass: FailedTurnTest
     backend := self
       claude: "claude-other-id"
       config: #{"resumeSessionId" => "asked"}
-      printing: #(
-        self boot,
-        self json: #{"type" => "system", "subtype" => "init", "session_id" => "other"},
-        self json: #{"type" => "result", "subtype" => "success"}
-      )
+      script: #{
+        #turn => #(
+          self json: #{"type" => "system", "subtype" => "init", "session_id" => "other"},
+          self json: #{"type" => "result", "subtype" => "success"}
+        )
+      }
     self assert: backend startSession unwrap equals: #{"threadId" => "asked", "confirmed" => false}
     self assert: backend sessionResult sessionId equals: nil
-    self drain: backend
+    self runTurn: backend
     // The CLI resumed under a different id: the caller sees it.
     self assert: backend sessionResult sessionId equals: "other"
     backend stop
@@ -105,7 +109,9 @@ TestCase subclass: FailedTurnTest
     backend := self
       claude: "claude-init-boot"
       config: #{}
-      printing: #(self json: #{"type" => "system", "subtype" => "init", "session_id" => "s"})
+      script: #{
+        #boot => #(self json: #{"type" => "system", "subtype" => "init", "session_id" => "s"})
+      }
     self assert: backend startSession unwrap equals: #{"threadId" => "s", "confirmed" => true}
     self assert: backend sessionResult sessionId equals: "s"
     backend stop
@@ -173,8 +179,9 @@ TestCase subclass: FailedTurnTest
 
   json: message :: Dictionary -> String => Json generate: message
 
-  /// What claude prints on boot, before the first prompt.
-  boot -> String => self json: #{"type" => "active_goal"}
+  /// The first of the events claude prints at boot for a SessionStart hook.
+  hookStarted -> String =>
+    self json: #{"type" => "system", "subtype" => "hook_started", "hook_event" => "SessionStart"}
 
   /// What claude prints, then exits, for `--resume` with an id it doesn't know.
   unknownSession -> String =>
@@ -193,6 +200,11 @@ TestCase subclass: FailedTurnTest
       "params" => #{"turn" => #{"id" => "u", "status" => status, "error" => error}}
     }
 
+  /// Sends a prompt, then steps `backend` until the turn ends.
+  runTurn: backend =>
+    self assert: (backend startTurn: "" prompt: "p" title: "T") isOk
+    self drain: backend
+
   drain: backend =>
     outcome := nil
     steps := 0
@@ -205,10 +217,10 @@ TestCase subclass: FailedTurnTest
 
   claude: name :: String
       config: config :: Dictionary
-      printing: lines :: List(String) -> ClaudeBackend =>
+      script: script :: Dictionary -> ClaudeBackend =>
     dir := (File absolutePath: "target/bt-test-tmp/" ++ name) unwrap
-    script := self fakeCliIn: dir printing: lines
-    ClaudeBackend start: dir config: (config at: "command" put: script) onEvent: nil
+    command := FakeClaude in: dir script: script
+    ClaudeBackend start: dir config: (config at: "command" put: command) onEvent: nil
 
   codex: name :: String printing: lines :: List(String) -> CodexClient =>
     dir := (File absolutePath: "target/bt-test-tmp/" ++ name) unwrap

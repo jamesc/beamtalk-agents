@@ -13,12 +13,18 @@
 /// `--permission-prompt-tool stdio` is mandatory: without it, tools that
 /// resolve to "ask" are auto-denied and no prompt ever reaches us.
 ///
-/// Session timing (measured, not from docs): the CLI emits
-/// SessionStart hooks on boot but `system/init` — which carries the
-/// session id — only AFTER the first user message is written to
-/// stdin. So `startSession` handshakes on the first stdout event
-/// (proving boot) and the real id is recorded when `streamStep`
-/// sees init.
+/// Session timing (measured against claude 2.1.354, not from docs): the CLI
+/// prints nothing before the first user message, except the events of
+/// SessionStart hooks if any are configured. `system/init`, which carries the
+/// session id, comes only AFTER that message. But the CLI answers an
+/// `initialize` control request (as the Agent SDK sends) at boot, without a
+/// model call. So `startSession` sends one and takes the first event as proof
+/// of boot: the answer, or a hook event, since the CLI answers only when its
+/// SessionStart hooks are done. `initialize` is not documented, so a CLI that
+/// answers nothing but is still running, with nothing on stderr, when
+/// `readTimeoutMs` is up counts as started too; the first turn then shows
+/// whether it works. The real id is recorded when `streamStep` sees init. The
+/// answer holds account data, so it is never emitted.
 ///
 /// Requested and confirmed ids: `startSession` answers
 /// `{"threadId" => id, "confirmed" => Boolean}`. Unconfirmed, the id is only
@@ -75,7 +81,7 @@ typed Actor subclass: ClaudeBackend
 
   /// Messages that carry agent output.
   class secretSelectors -> List(Symbol) =>
-    #(#handleMessage:, #streamStep, #emitEvent:, #sendJson:)
+    #(#handleMessage:, #noteControlResponse:, #streamStep, #emitEvent:, #sendJson:)
 
   /// Spawns a new ClaudeBackend actor bound to the given workspace directory.
   class start: workspacePath :: String
@@ -161,6 +167,14 @@ typed Actor subclass: ClaudeBackend
     mode =:= "bypassPermissions" ifTrue: [^#allow]
     (allowed includes: toolName) ifTrue: [^#allow]
     #deny
+
+  /// `control_request` the CLI answers as soon as it has started.
+  class initializeRequest -> Dictionary =>
+    #{
+      "type" => "control_request",
+      "request_id" => "agents-initialize",
+      "request" => #{"subtype" => "initialize"}
+    }
 
   /// `control_response` allowing a `can_use_tool` ask. `updatedInput`
   /// is required (a bare allow is rejected), so the input echoes back.
@@ -374,8 +388,11 @@ typed Actor subclass: ClaudeBackend
 
   // --- Session startup handshake ---
 
-  /// Launches the subprocess and waits for its first stdout event
-  /// (usually SessionStart hooks), proving the CLI booted. Answers
+  /// Launches the subprocess, asks it to `initialize`, and waits for its
+  /// first stdout event (the answer, or a SessionStart hook's event),
+  /// proving the CLI booted. A CLI that fails or exits first fails the
+  /// start with its own error; one that stays silent, see `bootTimedOut`.
+  /// A failed start leaves no subprocess behind. Answers
   /// `{"threadId" => id}` — but the CLI only emits `system/init`
   /// (which carries the session id) after the first user message, so
   /// a fresh session answers "" here and the real id is recorded
@@ -388,16 +405,29 @@ typed Actor subclass: ClaudeBackend
     launchResult := self launch
     launchResult isError ifTrue: [^launchResult]
     deadline := (DateTime now asTimestamp * 1000) + self.readTimeoutMs
-    self awaitFirstEvent: deadline
+    [
+      self requestInitialize
+      self awaitFirstEvent: deadline
+    ]
+      on: Error
+      do: [:e |
+        // An `onEvent` block may raise, say.
+        self stopProcess
+        e signal
+      ]
+
+  /// Sends the `initialize` request. A CLI that has already exited (a rejected
+  /// resume, say) can't take it; what it printed and its exit code are still
+  /// there to read, and say more than the failed write, so that isn't raised.
+  requestInitialize -> Nil =>
+    [self sendJson: ClaudeBackend initializeRequest]
+      on: Error
+      do: [:_e | Logger warn: "claude did not take the initialize request"]
+    nil
 
   awaitFirstEvent: deadline :: Integer -> Result(Dictionary, ClaudeError) =>
     remaining := deadline - (DateTime now asTimestamp * 1000)
-    remaining <= 0 ifTrue: [
-      Logger warn: "claude boot timeout"
-      self stopProcess
-      ^Result
-        error: (ClaudeError startupFailed: "boot" detail: (ClaudeError responseTimeout: "boot"))
-    ]
+    remaining <= 0 ifTrue: [^self bootTimedOut]
     readTimeout := remaining > 1000 ifTrue: [1000] ifFalse: [remaining]
     event := self readEvent: readTimeout
     event isNil ifTrue: [^self awaitFirstEvent: deadline]
@@ -413,6 +443,10 @@ typed Actor subclass: ClaudeBackend
       self handleControl: msg
       ^self awaitFirstEvent: deadline
     ]
+    ((msg at: "type" ifAbsent: [nil]) =:= "control_response") ifTrue: [
+      self noteControlResponse: msg
+      ^self bootedUnconfirmed
+    ]
     ((msg at: "type" ifAbsent: [nil]) =:= "system") ifTrue: [
       ((msg at: "subtype" ifAbsent: [nil]) =:= "init") ifTrue: [
         // A future CLI may emit init on boot — take the real id.
@@ -427,6 +461,25 @@ typed Actor subclass: ClaudeBackend
     self emitEvent: msg
     // A CLI that fails before any turn (a rejected resume, say) says so here.
     (ClaudeBackend isFailure: msg) ifTrue: [^self startFailed: msg]
+    self bootedUnconfirmed
+
+  /// The CLI printed no event in time (one that exited is reported by
+  /// `readEvent:`). If it wrote to stderr the start fails; the text may hold
+  /// secrets, so it is not repeated. Otherwise the CLI may just not know
+  /// `initialize`: go on, and let the first turn show whether it works.
+  /// A caller sees this only if its own call timeout (5 s by default, see
+  /// `withTimeout:`) is longer than `readTimeoutMs`.
+  bootTimedOut -> Result(Dictionary, ClaudeError) =>
+    (self.proc readStderrLine: 1) isNil ifTrue: [
+      Logger warn: "claude printed nothing at boot, going on without a sign that it started"
+      ^self bootedUnconfirmed
+    ]
+    Logger warn: "claude boot timeout"
+    self stopProcess
+    Result error: (ClaudeError startupFailed: "boot" detail: (ClaudeError responseTimeout: "boot"))
+
+  /// The CLI has started, but hasn't named its session yet.
+  bootedUnconfirmed -> Result(Dictionary, ClaudeError) =>
     Result ok: #{"threadId" => self bootThreadId, "confirmed" => false}
 
   startFailed: msg :: Dictionary -> Result(Dictionary, ClaudeError) =>
@@ -467,6 +520,8 @@ typed Actor subclass: ClaudeBackend
   handleMessage: msg :: Dictionary -> Result(Dictionary, AgentError) | Nil =>
     type := msg at: "type" ifAbsent: [nil]
     type =:= "control_request" ifTrue: [^self handleControl: msg]
+    // The answer to `initialize`, when a hook event came before it.
+    type =:= "control_response" ifTrue: [^self noteControlResponse: msg]
     type =:= "result" ifTrue: [^self handleResult: msg]
     // init arrives after the first user message (see startSession):
     // record the real session id, keep streaming.
@@ -543,6 +598,18 @@ typed Actor subclass: ClaudeBackend
       "can_use_tool" -> (self handlePermissionAsk: request requestId: requestId);
       _ -> (self rejectControl: requestId subtype: subtype)
     ]
+
+  /// Takes the CLI's answer to our `initialize` request. Even a refusal shows
+  /// that the CLI is running, so it is only logged; the answer itself holds
+  /// account data, and is neither logged nor emitted.
+  noteControlResponse: msg :: Dictionary -> Nil =>
+    response := msg match: [
+      #{?"response" => r :: Dictionary = #{}} -> r;
+      _ -> #{}
+    ]
+    ((response at: "subtype" ifAbsent: [nil]) =:= "error")
+      ifTrue: [Logger warn: "claude refused the initialize request"]
+    nil
 
   /// Answers an unknown control subtype with an error response.
   rejectControl: requestId :: String subtype: subtype :: Object -> Nil =>

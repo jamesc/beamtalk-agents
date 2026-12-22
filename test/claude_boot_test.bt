@@ -1,0 +1,180 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// How `ClaudeBackend startSession` learns that the CLI has started. The real
+// CLI prints nothing before the first message unless a SessionStart hook is
+// configured, but it answers an `initialize` control request (claude 2.1.354).
+
+TestCase subclass: ClaudeBootTest
+
+  class serial -> Boolean => true
+
+  testSilentCliStartsASession =>
+    backend := self claude: "claude-boot-silent" config: #{} script: #{} onEvent: nil
+    self assert: backend startSession unwrap equals: #{"threadId" => "", "confirmed" => false}
+    self assert: backend sessionResult sessionId equals: nil
+    backend stop
+
+  testSilentCliResumesASession =>
+    backend := self
+      claude: "claude-boot-resume"
+      config: #{"resumeSessionId" => "asked"}
+      script: #{}
+      onEvent: nil
+    self assert: backend startSession unwrap equals: #{"threadId" => "asked", "confirmed" => false}
+    backend stop
+
+  testInitializeIsTheFirstLineSent =>
+    backend := self claude: "claude-boot-request" config: #{} script: #{} onEvent: nil
+    self assert: backend startSession isOk
+    // The fake records a line before it answers it, so the file is complete.
+    stdin := (File readAll: (self dir: "claude-boot-request") ++ "/stdin.txt") unwrap
+    self
+      assert: (Json parse: stdin lines first) unwrap
+      equals: #{
+        "type" => "control_request",
+        "request_id" => "agents-initialize",
+        "request" => #{"subtype" => "initialize"}
+      }
+    backend stop
+
+  testRefusedInitializeStillProvesTheCliStarted =>
+    backend := self
+      claude: "claude-boot-refused"
+      config: #{}
+      script: #{#initialize => "error"}
+      onEvent: nil
+    self assert: backend startSession unwrap equals: #{"threadId" => "", "confirmed" => false}
+    backend stop
+
+  testHookEventStartsASessionBeforeInitializeIsAnswered =>
+    // The CLI answers `initialize` only once the SessionStart hooks are done;
+    // a slow hook must not time the start out.
+    backend := self
+      claude: "claude-boot-hook"
+      config: #{}
+      script: #{#boot => #(self hookStarted), #initialize => "none"}
+      onEvent: nil
+    self assert: backend startSession unwrap equals: #{"threadId" => "", "confirmed" => false}
+    backend stop
+
+  testInitializeAnswerIsNeverPassedToOnEvent =>
+    // It holds account data. With a hook event first, it is `streamStep` that
+    // reads the answer; without one, `startSession`.
+    #(#(), #(self hookStarted)) do: [:boot |
+      seen := Ets new: #claudeBootEvents type: #set
+      backend := self
+        claude: "claude-boot-events"
+        config: #{}
+        script: #{
+          #boot => boot,
+          #turn => #(Json generate: #{"type" => "result", "subtype" => "success"})
+        }
+        onEvent: [:event | seen at: (event at: "method") put: true]
+      self assert: backend startSession isOk
+      self assert: (backend startTurn: "" prompt: "p" title: "T") isOk
+      self assert: (self drain: backend) isOk
+      self assert: (seen includesKey: "result")
+      self deny: (seen includesKey: "control_response")
+      backend stop
+      seen delete
+    ]
+
+  testCliThatExitsAtOnceFailsWithItsExitCode =>
+    backend := self claude: "claude-boot-exit" config: #{} script: #{#exit => 3} onEvent: nil
+    opened := backend startSession
+    self assert: opened isError
+    self
+      assert: opened error
+      equals: (ClaudeError startupFailed: "boot" detail: (ClaudeError portExit: 3))
+    backend stop
+
+  testCliThatIgnoresInitializeStartsWhenTheTimeIsUp =>
+    // `initialize` is undocumented: another CLI version may not answer it.
+    backend := self
+      claude: "claude-boot-mute"
+      config: #{"readTimeoutMs" => 1000}
+      script: #{
+        #initialize => "none",
+        #turn => #(Json generate: #{"type" => "result", "subtype" => "success"})
+      }
+      onEvent: nil
+    self assert: backend startSession unwrap equals: #{"threadId" => "", "confirmed" => false}
+    self assert: (backend startTurn: "" prompt: "p" title: "T") isOk
+    self assert: (self drain: backend) isOk
+    backend stop
+
+  testCliThatOnlyWritesToStderrFailsAndLeavesNoProcess =>
+    backend := self
+      claude: "claude-boot-stderr"
+      config: #{"readTimeoutMs" => 1000}
+      script: #{#initialize => "none", #stderr => #("PLANTED_STDERR")}
+      onEvent: nil
+    opened := backend startSession
+    self assert: opened isError
+    self
+      assert: opened error
+      equals: (ClaudeError startupFailed: "boot" detail: (ClaudeError responseTimeout: "boot"))
+    self assertNoProcess: "claude-boot-stderr"
+    backend stop
+
+  testFailedResultFromALiveCliLeavesNoProcess =>
+    backend := self
+      claude: "claude-boot-failed"
+      config: #{}
+      script: #{#boot => #(Json generate: #{"type" => "result", "is_error" => true})}
+      onEvent: nil
+    self assert: backend startSession error kind equals: "startup_failed"
+    self assertNoProcess: "claude-boot-failed"
+    backend stop
+
+  testStartThatRaisesLeavesNoProcess =>
+    backend := self
+      claude: "claude-boot-raise"
+      config: #{}
+      script: #{#boot => #(self hookStarted)}
+      onEvent: [:_event | self error: "callback failed"]
+    self assert: (Result tryDo: [backend startSession]) isError
+    self assertNoProcess: "claude-boot-raise"
+    backend stop
+
+  // --- helpers ---
+  hookStarted -> String =>
+    Json generate: #{"type" => "system", "subtype" => "hook_started"}
+
+  /// Waits (bounded) until the fake in `name` is gone. Skipped on Windows,
+  /// which has no `ps`.
+  assertNoProcess: name :: String =>
+    System osFamily =:= "win32" ifTrue: [^nil]
+    pid := (File readAll: (self dir: name) ++ "/pid.txt") unwrap
+    // Prints the id while the process runs. This BEAM's own id shows that it works.
+    probe := "ps -o pid= -p "
+    self deny: (OS run: probe ++ System pid printString) isEmpty
+    tries := 0
+    [(OS run: probe ++ pid) isEmpty not] whileTrue: [
+      tries > 100 ifTrue: [self fail: "the fake claude is still running"]
+      Erlang timer sleep: 50
+      tries := tries + 1
+    ]
+
+  dir: name :: String -> String =>
+    (File absolutePath: "target/bt-test-tmp/" ++ name) unwrap
+
+  claude: name :: String
+      config: config :: Dictionary
+      script: script :: Dictionary
+      onEvent: callback :: Block(Dictionary, Object) | Nil -> ClaudeBackend =>
+    dir := self dir: name
+    command := FakeClaude in: dir script: script
+    ClaudeBackend start: dir config: (config at: "command" put: command) onEvent: callback
+
+  /// Steps `backend` until the turn ends (bounded: each step blocks at most 1s).
+  drain: backend =>
+    outcome := nil
+    steps := 0
+    [outcome isNil and: [steps < 30]] whileTrue: [
+      outcome := backend streamStep
+      steps := steps + 1
+    ]
+    self deny: outcome isNil
+    outcome
