@@ -51,7 +51,8 @@ Object subclass: CliProcess
       env: env :: Dictionary
       cleanEnv: cleanEnv :: Boolean
       dir: dir :: String
-      errorClass: errorClass :: Dynamic -> Result(Subprocess, AgentError) =>
+      errorClass: errorClass :: ClaudeError class | CodexError class
+      -> Result(Subprocess, AgentError) =>
     (cleanEnv and: [(self hasPath: env) not]) ifTrue: [
       ^Result error: (errorClass invalidEnvironment: "cleanEnv is set and env has no PATH: a clean environment inherits none, so pass one in env"
       )

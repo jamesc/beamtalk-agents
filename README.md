@@ -45,8 +45,10 @@ a login shell, but it still reads its own files under `HOME` (settings, and
 possibly shell profiles for the commands it runs; not checked here). Where that
 matters, give it a `HOME` that holds only the login.
 
-With `cleanEnv`, the values of the variables in the first table are not treated
-as secrets: they are left readable in error texts.
+With `cleanEnv`, the values in `env` are still removed from error texts, except
+those of the variables in the first table other than the proxy row: paths, locale
+and the like (`CliProcess basicVariables` has the list). A proxy URL can hold a
+password, so it is removed.
 
 ## Token usage
 
