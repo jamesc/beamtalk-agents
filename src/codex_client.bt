@@ -246,6 +246,11 @@ typed Actor subclass: CodexClient
   /// The kind of failure `stderr` tells of (as worded by codex 0.179.0 and the
   /// shell that runs it), in our own words, so that it can be shown; nil if it
   /// isn't a known one. codex also writes warnings there when all is well.
+  ///
+  /// Reads the text of a failed turn too (an error's `displayString`): a
+  /// signed-out codex and a rejected key fail a turn, not the start. Neither
+  /// gets better by trying again. A 401 alone is not taken for either, as
+  /// something else (an MCP server, say) may have answered it.
   class failureReason: stderr :: String | Nil -> String | Nil =>
     (StderrTail does: stderr say: #("in `mcp_servers"))
       ifTrue: [^"the MCP configuration was not accepted"]
@@ -258,6 +263,12 @@ typed Actor subclass: CodexClient
     )
       ifTrue: [^"a command-line option was not accepted"]
     (StderrTail does: stderr say: #("Not logged in", "codex login")) ifTrue: [^"not signed in"]
+    (StderrTail does: stderr say: #("401")) ifTrue: [
+      (StderrTail does: stderr say: #("Missing bearer or basic authentication"))
+        ifTrue: [^"not signed in"]
+      (StderrTail does: stderr say: #("invalid_api_key", "Incorrect API key provided"))
+        ifTrue: [^"the API key was rejected"]
+    ]
     (StderrTail does: stderr say: #("command not found")) ifTrue: [^"the command was not found"]
     nil
 
