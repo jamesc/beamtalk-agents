@@ -55,7 +55,8 @@ password, so it is removed.
 ### Claude
 
 These are keys of the `ClaudeBackend` config, not of `SessionOptions`, as they
-mean something to Claude only. A key that is left out (or nil) adds no flag.
+mean something to Claude only. A key that is left out (or nil) adds no flag,
+except `"permissionMode"`, which has a default.
 
 | Key | Flag | What it does |
 |---|---|---|
@@ -108,8 +109,9 @@ ClaudeBackend
   project is still read (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` in `env` turns that
   off).
 
-The rest was checked with Claude Code 2.1.356. Isolation limits what the *files* can allow.
-It is no sandbox: a command that is allowed can do whatever this node's user can.
+The rest was checked with Claude Code 2.1.356, but for claude.ai's servers.
+Isolation limits what the *files* can allow. It is no sandbox: a command that is
+allowed can do whatever this node's user can.
 
 #### Refused tools
 
