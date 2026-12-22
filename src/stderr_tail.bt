@@ -11,18 +11,22 @@ Object subclass: StderrTail
 
   class maxLength -> Integer => 2000
 
+  /// How long to read for. All output is there at once when the process has
+  /// exited; one still running could go on writing.
+  class maxMilliseconds -> Integer => 500
+
   /// The last lines `proc` has written to stderr and nobody has read, without
   /// any of `secrets`; nil if there are none. Waits for no more output, so call
-  /// it when the process has exited (or has had its time).
+  /// it when the process has exited (or has had its time). A longer text starts
+  /// with "...".
   class of: proc :: Subprocess secrets: secrets :: List -> String | Nil =>
     lines :: List(String) := #()
-    count := 0
+    deadline := DateTime monotonicNow + (self maxMilliseconds * 1000000)
     line := proc readStderrLine: 1
-    [line isNil or: [count >= 10000]] whileFalse: [
+    [line isNil or: [DateTime monotonicNow > deadline]] whileFalse: [
       // Keep twice what is wanted, so that a long output costs little.
       lines size >= (self maxLines * 2) ifTrue: [lines := lines drop: self maxLines]
       lines := lines add: line asStringUnchecked
-      count := count + 1
       line := proc readStderrLine: 1
     ]
     lines isEmpty ifTrue: [^nil]
@@ -31,7 +35,7 @@ Object subclass: StderrTail
     extraLines := kept size - self maxLines
     text := (extraLines > 0 ifTrue: [kept drop: extraLines] ifFalse: [kept]) join: "\n"
     extra := text size - self maxLength
-    extra > 0 ifTrue: [text drop: extra] ifFalse: [text]
+    extra > 0 ifTrue: ["..." ++ (text drop: extra)] ifFalse: [text]
 
   /// True if `stderr` has any of `phrases` in it.
   class does: stderr :: String | Nil say: phrases :: List(String) -> Boolean =>

@@ -86,7 +86,8 @@ TestCase subclass: StartupFailureTest
   testStderrIsLimitedInLength =>
     long := (1 to: 3000) inject: "" into: [:acc :_n | acc ++ "x"]
     text := (self claudeError: #(long ++ "end")) stderr
-    self assert: text size equals: 2000
+    self assert: text size equals: 2003
+    self assert: (text startsWith: "...x")
     self assert: (text endsWith: "xend")
 
   // --- helpers ---

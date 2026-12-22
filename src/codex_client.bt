@@ -52,7 +52,7 @@ typed Actor subclass: CodexClient
   class secretSelectors -> List(Symbol) =>
     #(
       #settings, #startSession, #handleStreamMessage:, #streamStep, #readResponse:timeout:,
-      #emitEvent:, #sendJson:, #sendRequest:params:, #startRequest:params:,
+      #emitEvent:, #sendJson:, #sendRequest:params:, #startRequest:params:, #writeAtStart:,
       #sendNotification:params:
     )
 
@@ -438,23 +438,27 @@ typed Actor subclass: CodexClient
     Logger info: "codex initialized"
 
     // Step 2: initialized notification
-    [self sendNotification: "initialized" params: #{}]
-      on: Error
-      do: [:_e | Logger warn: "codex did not take a message"]
+    self writeAtStart: #{"method" => "initialized", "params" => #{}}
 
     // Step 3: open the thread
     resumeId := self.resumeSessionId
     resumeId isNil ifTrue: [self startThread] ifFalse: [self resumeThread: resumeId]
 
-  /// Sends a request of the handshake and answers its id. A codex that has
-  /// already exited can't take it; its exit code and stderr are still there to
-  /// read, and say more than the failed write, so that isn't raised.
+  /// Sends a request of the handshake and answers its id.
   startRequest: method :: String params: params :: Dictionary -> Integer =>
     id := self.nextId
-    [self sendRequest: method params: params]
-      on: Error
-      do: [:_e | Logger warn: "codex did not take a message"]
+    self.nextId := id + 1
+    Logger debug: "codex >> " ++ method ++ " (id=" ++ id displayString ++ ")"
+    self writeAtStart: #{"id" => id, "method" => method, "params" => params}
     id
+
+  /// Writes a message of the handshake. A codex that has already exited can't
+  /// take it; its exit code and stderr are still there to read, and say more
+  /// than the failed write, so that (and only that) isn't raised.
+  writeAtStart: msg :: Dictionary -> Nil =>
+    line := Json generate: msg
+    [self.proc writeLine: line] on: Error do: [:_e | Logger warn: "codex did not take a message"]
+    nil
 
   startThread -> Result(Dictionary, AgentError) =>
     threadReqId := self

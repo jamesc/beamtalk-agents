@@ -209,6 +209,22 @@ TestCase subclass: CodexClientTest
     client stop
     File deleteAll: dir
 
+  testRequestThatCannotBeEncodedIsNotTakenForAnExitedCodex =>
+    // Only a failed write may be ignored at the start. A block is not JSON, so
+    // `thread/start` can't be encoded: that is raised, not left to time out.
+    dir := (File absolutePath: "target/bt-test-tmp/codex-unencodable") unwrap
+    client := CodexClient
+      start: dir
+      config: #{
+        "command" => (self fakeAppServerIn: dir),
+        "readTimeoutMs" => 1000,
+        "mcpServers" => #{"s" => [1]}
+      }
+      onEvent: nil
+    self assert: (Result tryDo: [client startSession]) isError
+    client stop
+    File deleteAll: dir
+
   /// Writes a fake app-server into `dir` (created fresh): it records each stdin
   /// line in `stdin.txt`, then answers the request it holds. Answers the path to
   /// execute.
