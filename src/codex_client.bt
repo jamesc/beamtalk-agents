@@ -51,8 +51,9 @@ typed Actor subclass: CodexClient
   /// Messages that carry agent output, or answer `mcpServers`.
   class secretSelectors -> List(Symbol) =>
     #(
-      #settings, #handleStreamMessage:, #streamStep, #readResponse:timeout:, #emitEvent:,
-      #sendJson:, #sendRequest:params:, #sendNotification:params:
+      #settings, #startSession, #handleStreamMessage:, #streamStep, #readResponse:timeout:,
+      #emitEvent:, #sendJson:, #sendRequest:params:, #startRequest:params:,
+      #sendNotification:params:
     )
 
   /// Spawns a new CodexClient actor bound to the given workspace directory.
@@ -242,6 +243,24 @@ typed Actor subclass: CodexClient
     ]
     LogSafe line: label bytes: line
 
+  /// The kind of failure `stderr` tells of (as worded by codex 0.179.0 and the
+  /// shell that runs it), in our own words, so that it can be shown; nil if it
+  /// isn't a known one. codex also writes warnings there when all is well.
+  class failureReason: stderr :: String | Nil -> String | Nil =>
+    (StderrTail does: stderr say: #("in `mcp_servers"))
+      ifTrue: [^"the MCP configuration was not accepted"]
+    (StderrTail
+      does: stderr
+      say: #(
+        "error: unexpected argument", "error: invalid value", "error: a value is required",
+        "error: unrecognized subcommand"
+      )
+    )
+      ifTrue: [^"a command-line option was not accepted"]
+    (StderrTail does: stderr say: #("Not logged in", "codex login")) ifTrue: [^"not signed in"]
+    (StderrTail does: stderr say: #("command not found")) ifTrue: [^"the command was not found"]
+    nil
+
   // --- Subprocess launch ---
 
   /// The shell that runs the configured command line: `cmd` on Windows,
@@ -350,7 +369,7 @@ typed Actor subclass: CodexClient
       exitCode := self.proc exitCode
       exitCode isNil ifFalse: [
         Logger warn: "codex process exited" metadata: #{"exit_code" => exitCode displayString}
-        ^Result error: (CodexError portExit: exitCode)
+        ^Result error: (self exitError: exitCode)
       ]
       ^self readUntilResponse: expectedId deadline: deadline
     ]
@@ -381,13 +400,19 @@ typed Actor subclass: CodexClient
       #{"message" => m :: String} -> m;
       _ -> ""
     ]
+    ErrorText clean: text secrets: self secrets
+
+  /// The secret values this session holds.
+  secrets -> List =>
     ErrorText
-      clean: text
-      secrets: (ErrorText
-        secretsIn: self.env
-        mcpServers: self.mcpServers
-        inherited: #("OPENAI_API_KEY", "CODEX_API_KEY")
-      )
+      secretsIn: self.env
+      mcpServers: self.mcpServers
+      inherited: #("OPENAI_API_KEY", "CODEX_API_KEY")
+
+  /// The error for a codex process that has exited.
+  exitError: exitCode :: Integer -> CodexError =>
+    stderr := StderrTail of: self.proc secrets: self secrets
+    (CodexError portExit: exitCode reason: (CodexClient failureReason: stderr)) withStderr: stderr
 
   // --- Session startup handshake ---
 
@@ -402,7 +427,7 @@ typed Actor subclass: CodexClient
 
     // Step 1: initialize request
     initId := self
-      sendRequest: "initialize"
+      startRequest: "initialize"
       params: #{"clientInfo" => #{"name" => "symphony", "version" => "1.0"}, "capabilities" => #{}}
     initResp := self readResponse: initId timeout: readTimeout
     initResp isError ifTrue: [
@@ -413,15 +438,27 @@ typed Actor subclass: CodexClient
     Logger info: "codex initialized"
 
     // Step 2: initialized notification
-    self sendNotification: "initialized" params: #{}
+    [self sendNotification: "initialized" params: #{}]
+      on: Error
+      do: [:_e | Logger warn: "codex did not take a message"]
 
     // Step 3: open the thread
     resumeId := self.resumeSessionId
     resumeId isNil ifTrue: [self startThread] ifFalse: [self resumeThread: resumeId]
 
+  /// Sends a request of the handshake and answers its id. A codex that has
+  /// already exited can't take it; its exit code and stderr are still there to
+  /// read, and say more than the failed write, so that isn't raised.
+  startRequest: method :: String params: params :: Dictionary -> Integer =>
+    id := self.nextId
+    [self sendRequest: method params: params]
+      on: Error
+      do: [:_e | Logger warn: "codex did not take a message"]
+    id
+
   startThread -> Result(Dictionary, AgentError) =>
     threadReqId := self
-      sendRequest: "thread/start"
+      startRequest: "thread/start"
       params: (CodexClient threadStartParams: self settings cwd: self.workspacePath)
     threadResp := self readResponse: threadReqId timeout: self.readTimeoutMs
     threadResp isError ifTrue: [
@@ -440,7 +477,7 @@ typed Actor subclass: CodexClient
 
   resumeThread: resumeId :: String -> Result(Dictionary, AgentError) =>
     requestId := self
-      sendRequest: "thread/resume"
+      startRequest: "thread/resume"
       params: (CodexClient
         threadResumeParams: self settings
         threadId: resumeId
@@ -518,7 +555,7 @@ typed Actor subclass: CodexClient
         Logger
           warn: "codex process exited during stream"
           metadata: #{"exit_code" => exitCode displayString}
-        ^Result error: (CodexError portExit: exitCode)
+        ^Result error: (self exitError: exitCode)
       ]
       ^nil  // No data yet, caller should retry
     ]

@@ -1,0 +1,141 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// A CLI that ends at the start with only stderr output: the error says what
+// kind of failure it was, and hands over the text only when asked. The stderr
+// lines are the ones claude 2.1.354 and codex 0.179.0 print.
+
+TestCase subclass: StartupFailureTest
+
+  // --- Claude ---
+  testClaudeSaysAnOptionWasNotAccepted =>
+    self
+      assertClaudeSays: "a command-line option was not accepted"
+      for: "error: unknown option '--bogus'"
+    self
+      assertClaudeSays: "a command-line option was not accepted"
+      for: "error: option '--permission-mode <mode>' argument 'bogus' is invalid."
+
+  testClaudeSaysTheMcpConfigurationWasNotAccepted =>
+    self
+      assertClaudeSays: "the MCP configuration was not accepted"
+      for: "Error: Invalid MCP configuration:"
+
+  testClaudeSaysItIsNotSignedIn =>
+    self assertClaudeSays: "not signed in" for: "Not logged in. Please run /login"
+
+  testClaudeUnknownFailureHasTheExitCodeAndTheText =>
+    error := self claudeError: #("something else")
+    self
+      assert: error displayString
+      equals: "ClaudeError(startup_failed): ClaudeError(port_exit): exit code 1"
+    self
+      assert: error stderr
+      equals: "something else"
+
+  testClaudeWithoutStderrHasNone =>
+    error := self claudeError: #()
+    self assert: error stderr equals: nil
+    self assert: error detail stderr equals: nil
+
+  testClaudeTimeoutHasTheStderrText =>
+    backend := self
+      claude: #{#initialize => "none", #stderr => #("stuck")}
+      config: #{"readTimeoutMs" => 1000}
+    error := backend startSession error
+    self
+      assert: error displayString
+      equals: "ClaudeError(startup_failed): ClaudeError(response_timeout): boot"
+    self
+      assert: error stderr
+      equals: "stuck"
+    backend stop
+
+  // --- Codex ---
+  testCodexSaysAnOptionWasNotAccepted =>
+    self
+      assertCodexSays: "a command-line option was not accepted"
+      for: "error: unexpected argument '--bogus' found"
+
+  testCodexSaysTheMcpConfigurationWasNotAccepted =>
+    self assertCodexSays: "the MCP configuration was not accepted" for: "in `mcp_servers.x.command`"
+
+  testCodexSaysItIsNotSignedIn =>
+    self assertCodexSays: "not signed in" for: "Not logged in"
+
+  testCodexSaysTheCommandWasNotFound =>
+    self assertCodexSays: "the command was not found" for: "bash: line 1: codex: command not found"
+
+  testCodexUnknownFailureHasTheExitCodeAndTheText =>
+    error := self codexError: #("something else")
+    self
+      assert: error displayString
+      equals: "CodexError(startup_failed): CodexError(port_exit): exit code 1"
+    self
+      assert: error stderr
+      equals: "something else"
+
+  // --- the text itself ---
+  testStderrIsTheLastLinesOnly =>
+    lines := (1 to: 45) collect: [:n | "line {n}"]
+    text := (self claudeError: lines asList) stderr
+    self assert: (text splitOn: "\n") size equals: 10
+    self assert: (text startsWith: "line 36\n")
+    self assert: (text endsWith: "\nline 45")
+
+  testStderrIsLimitedInLength =>
+    long := (1 to: 3000) inject: "" into: [:acc :_n | acc ++ "x"]
+    text := (self claudeError: #(long ++ "end")) stderr
+    self assert: text size equals: 2000
+    self assert: (text endsWith: "xend")
+
+  // --- helpers ---
+  assertClaudeSays: reason :: String for: line :: String =>
+    error := self claudeError: #(line)
+    self
+      assert: error displayString
+      equals: "ClaudeError(startup_failed): ClaudeError(port_exit): exit code 1, " ++ reason
+    self
+      assert: error detail exitCode
+      equals: 1
+    self
+      assert: error stderr
+      equals: line
+
+  assertCodexSays: reason :: String for: line :: String =>
+    // codex prints warnings before the error.
+    error := self codexError: #("WARNING: proceeding", line)
+    self
+      assert: error displayString
+      equals: "CodexError(startup_failed): CodexError(port_exit): exit code 1, " ++ reason
+    self
+      assert: error detail exitCode
+      equals: 1
+    self
+      assert: error stderr
+      equals: "WARNING: proceeding\n" ++ line
+
+  claudeError: stderr :: List(String) =>
+    backend := self claude: #{#stderr => stderr, #exit => 1} config: #{}
+    opened := backend startSession
+    self assert: opened isError
+    backend stop
+    opened error
+
+  codexError: stderr :: List(String) =>
+    dir := self dir
+    // The fake needs nothing of claude's to print to stderr and exit.
+    command := FakeClaude in: dir script: #{#stderr => stderr, #exit => 1}
+    client := CodexClient start: dir config: #{"command" => command} onEvent: nil
+    opened := client startSession
+    self assert: opened isError
+    client stop
+    opened error
+
+  claude: script :: Dictionary config: config :: Dictionary -> ClaudeBackend =>
+    dir := self dir
+    command := FakeClaude in: dir script: script
+    ClaudeBackend start: dir config: (config at: "command" put: command) onEvent: nil
+
+  dir -> String =>
+    (File absolutePath: "target/bt-test-tmp/startup-failure") unwrap

@@ -1,6 +1,7 @@
 // Integration tests for ClaudeBackend. Session startup needs only the
-// `claude` binary (init is local); turns make real model calls, so they
-// additionally require ANTHROPIC_API_KEY. Both skip otherwise.
+// `claude` binary (init is local), and so does resuming a session, whose turns
+// fail on a dead endpoint; testStartTurn makes a real model call, so it
+// additionally requires ANTHROPIC_API_KEY. They skip otherwise.
 
 TestCase subclass: ClaudeBackendIntegrationTest
   field: hasClaude = false
@@ -85,47 +86,49 @@ TestCase subclass: ClaudeBackendIntegrationTest
     self stopPatient: patient backend: backend
 
   testResumeSession =>
+    // The CLI saves a session at its first message, whether or not the model
+    // answers. So this needs no API key: the endpoint is dead.
     self.hasClaude ifFalse: [^self skip: "claude not installed"]
-    self hasApiKey ifFalse: [^self skip: "ANTHROPIC_API_KEY not set"]
-    first := ClaudeBackend
-      start: self.tmpDir
-      config: #{"command" => "claude", "permissionMode" => "dontAsk", "readTimeoutMs" => 30000}
-      onEvent: nil
+    first := self offlineBackend: #{}
     firstPatient := self patient: first
-    sessionResult := [firstPatient startSession]
-      on: Error
-      do: [:e |
-        self stopPatient: firstPatient backend: first
-        ^self skip: "claude session raised: " ++ e displayString
-      ]
-    sessionResult isError ifTrue: [
-      self stopPatient: firstPatient backend: first
-      ^self skip: "claude session error"
-    ]
-    sessionId := (self assertOk: sessionResult) at: "threadId"
+    self assert: firstPatient startSession isOk
+    self assert: (firstPatient startTurn: "" prompt: "hello" title: "test") isOk
+    outcome := self pollStreamStep: firstPatient deadline: (DateTime now asTimestamp * 1000) + 30000
+    self assert: outcome error kind equals: "turn_failed"
+    sessionId := firstPatient sessionResult sessionId
+    self assert: (Uuid isValid: sessionId)
     self stopPatient: firstPatient backend: first
-    second := ClaudeBackend
-      start: self.tmpDir
-      config: #{
-        "command" => "claude",
-        "permissionMode" => "dontAsk",
-        "readTimeoutMs" => 30000,
-        "resumeSessionId" => sessionId
-      }
-      onEvent: nil
+    second := self offlineBackend: #{"resumeSessionId" => sessionId}
     secondPatient := self patient: second
-    resumed := [secondPatient startSession]
-      on: Error
-      do: [:e |
-        self stopPatient: secondPatient backend: second
-        ^self skip: "claude resume raised: " ++ e displayString
-      ]
-    resumed isError ifTrue: [
-      self stopPatient: secondPatient backend: second
-      ^self skip: "claude resume error"
-    ]
-    self assert: ((self assertOk: resumed) at: "threadId") equals: sessionId
+    self
+      assert: secondPatient startSession unwrap
+      equals: #{"threadId" => sessionId, "confirmed" => false}
+    // A session the CLI doesn't know would fail the turn as "unknown_session".
+    self assert: (secondPatient startTurn: sessionId prompt: "again" title: "test") isOk
+    resumed := self
+      pollStreamStep: secondPatient
+      deadline: (DateTime now asTimestamp * 1000) + 30000
+    self assert: resumed error kind equals: "turn_failed"
+    self assert: secondPatient sessionResult sessionId equals: sessionId
     self stopPatient: secondPatient backend: second
+
+  /// A backend whose CLI can't reach a model, with a home of its own.
+  offlineBackend: options :: Dictionary =>
+    home := (File absolutePath: self.tmpDir ++ "/home") unwrap
+    File mkdirAll: home
+    config := options merge: #{
+      "permissionMode" => "dontAsk",
+      "readTimeoutMs" => 30000,
+      "env" => #{
+        "HOME" => home,
+        "CLAUDE_CONFIG_DIR" => home ++ "/.claude",
+        "ANTHROPIC_API_KEY" => "not-a-key",
+        "ANTHROPIC_BASE_URL" => "http://127.0.0.1:9",
+        "CLAUDE_CODE_MAX_RETRIES" => "0",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" => "1"
+      }
+    }
+    ClaudeBackend start: self.tmpDir config: config onEvent: nil
 
   testLaunchFailsWithBadCommand =>
     self.hasClaude ifFalse: [^self skip: "claude not installed"]

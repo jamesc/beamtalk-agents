@@ -31,20 +31,24 @@ Object subclass: ErrorText
     ]
     found
 
-  /// `text` without any of `secrets` (nor anything shaped like an `sk-` API
-  /// key), cut to 2000 characters. Each word of a secret is removed too, as a
-  /// header such as "Bearer TOKEN" may be echoed as the token alone. Words under
-  /// 4 characters are left alone.
+  /// `text` as `redact:secrets:` leaves it, cut to 2000 characters.
   class clean: text :: String secrets: secrets :: List -> String =>
+    result := self redact: text secrets: secrets
+    result size > 2000 ifTrue: [(result take: 2000) ++ "..."] ifFalse: [result]
+
+  /// `text` without any of `secrets` (nor anything shaped like an `sk-` API
+  /// key). Each word and each line of a secret is removed too,
+  /// as a header such as "Bearer TOKEN" may be echoed as the token alone. Words under
+  /// 4 characters are left alone.
+  class redact: text :: String secrets: secrets :: List -> String =>
     result := text
     secrets do: [:secret |
       secret match: [
         s :: String ->
-          (#(s) ++ (s splitOn: " ")) do: [:part |
+          (#(s) ++ (s splitOn: " ") ++ (s splitOn: "\n")) do: [:part |
             part size >= 4 ifTrue: [result := result replaceAll: part with: "[redacted]"]
           ];
         _ -> nil
       ]
     ]
-    result := result replaceAllRegex: "sk-[A-Za-z0-9_-]\{8,}" with: "[redacted]"
-    result size > 2000 ifTrue: [(result take: 2000) ++ "..."] ifFalse: [result]
+    result replaceAllRegex: "sk-[A-Za-z0-9_-]\{8,}" with: "[redacted]"

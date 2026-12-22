@@ -1,0 +1,41 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// StderrTail — the last lines a CLI wrote to stderr, for the error that
+/// reports its failure. A CLI may quote its configuration there, so the
+/// session's secrets are removed, and the rest is handed over only on request
+/// (see `AgentError stderr`), never put in a message or logged.
+Object subclass: StderrTail
+
+  class maxLines -> Integer => 10
+
+  class maxLength -> Integer => 2000
+
+  /// The last lines `proc` has written to stderr and nobody has read, without
+  /// any of `secrets`; nil if there are none. Waits for no more output, so call
+  /// it when the process has exited (or has had its time).
+  class of: proc :: Subprocess secrets: secrets :: List -> String | Nil =>
+    lines :: List(String) := #()
+    count := 0
+    line := proc readStderrLine: 1
+    [line isNil or: [count >= 10000]] whileFalse: [
+      // Keep twice what is wanted, so that a long output costs little.
+      lines size >= (self maxLines * 2) ifTrue: [lines := lines drop: self maxLines]
+      lines := lines add: line asStringUnchecked
+      count := count + 1
+      line := proc readStderrLine: 1
+    ]
+    lines isEmpty ifTrue: [^nil]
+    // Redacted before it is cut, so that no secret is cut in half and missed.
+    kept := (ErrorText redact: (lines join: "\n") secrets: secrets) splitOn: "\n"
+    extraLines := kept size - self maxLines
+    text := (extraLines > 0 ifTrue: [kept drop: extraLines] ifFalse: [kept]) join: "\n"
+    extra := text size - self maxLength
+    extra > 0 ifTrue: [text drop: extra] ifFalse: [text]
+
+  /// True if `stderr` has any of `phrases` in it.
+  class does: stderr :: String | Nil say: phrases :: List(String) -> Boolean =>
+    stderr match: [
+      text :: String -> (phrases anySatisfy: [:phrase | text includesSubstring: phrase]);
+      _ -> false
+    ]
