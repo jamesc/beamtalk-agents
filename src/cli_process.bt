@@ -1,0 +1,68 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// CliProcess — how a backend starts its CLI: with `env` added to this node's
+/// environment, or, with `cleanEnv`, with `env` as the whole environment.
+Object subclass: CliProcess
+
+  /// Variables that say where things are and how to show them, and so are not
+  /// secrets. With `cleanEnv` the caller has to pass them in `env`.
+  class basicVariables -> List(String) =>
+    #(
+      "PATH", "HOME", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "TMPDIR", "TEMP", "TMP", "USER",
+      "LOGNAME", "SHELL", "TERM", "TZ", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "SystemRoot", "ComSpec",
+      "PATHEXT", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA"
+    )
+
+  /// Is the variable `name` one of `names`? Windows ignores case in them.
+  class isName: name :: String oneOf: names :: List(String) -> Boolean =>
+    System osFamily =:= "win32" ifFalse: [^names includes: name]
+    upper := name uppercase
+    names anySatisfy: [:each | each uppercase =:= upper]
+
+  /// Does `env` have a `PATH` that names somewhere to look?
+  class hasPath: env :: Dictionary(Dynamic, Dynamic) -> Boolean =>
+    env keys anySatisfy: [:name :: String |
+      (self isName: name oneOf: #("PATH")) and: [(env at: name) =/= ""]
+    ]
+
+  /// The variables of `env` whose values are to be kept out of error texts.
+  /// With `cleanEnv`, `env` holds the basic variables too, and redacting those
+  /// would cut every mention of the home directory, `/tmp` and so on.
+  class secretsOf: env :: Dictionary cleanEnv: cleanEnv :: Boolean -> Dictionary =>
+    cleanEnv ifFalse: [^env]
+    env keys
+      inject: env
+      into: [:kept :: Dictionary :name :: String |
+        (self isName: name oneOf: self basicVariables)
+          ifTrue: [kept removeKey: name]
+          ifFalse: [kept]
+      ]
+
+  /// Starts `command` in `dir`. A failure is an error of `errorClass` (see
+  /// ClaudeError and CodexError): "invalid_environment" for a clean environment
+  /// without a `PATH`, which starts nothing, and "not_found" otherwise.
+  ///
+  /// A missing `PATH` is refused rather than left to the system: a shell and
+  /// the OS each have a default of their own, so another program than the one
+  /// meant could run, and the CLI's own tools would find nothing.
+  class open: command :: String
+      args: args :: List(String)
+      env: env :: Dictionary
+      cleanEnv: cleanEnv :: Boolean
+      dir: dir :: String
+      errorClass: errorClass :: Dynamic -> Result(Subprocess, AgentError) =>
+    (cleanEnv and: [(self hasPath: env) not]) ifTrue: [
+      ^Result error: (errorClass invalidEnvironment: "cleanEnv is set and env has no PATH: a clean environment inherits none, so pass one in env"
+      )
+    ]
+    opened := [
+      cleanEnv
+        ifTrue: [Subprocess open: command args: args cleanEnv: env dir: dir]
+        ifFalse: [Subprocess open: command args: args env: env dir: dir]
+    ]
+      on: Error
+      // Not logged: the message may repeat the arguments or environment.
+      do: [:e | ^Result error: (errorClass notFound: e message)]
+    opened isError ifTrue: [^Result error: (errorClass notFound: opened error displayString)]
+    Result ok: opened unwrap

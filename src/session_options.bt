@@ -9,14 +9,18 @@
 ///   configuration object (`command`/`args`/`env` or `url`).
 /// - `env`: extra environment for the subprocess (resolved secrets). It is
 ///   set on the spawned process, never put on a command line.
+/// - `cleanEnv`: when true, `env` is the subprocess's whole environment and it
+///   inherits nothing from this node. Nothing is added for you: pass `PATH`
+///   (required), `HOME` and whatever else the CLI needs to run and find its
+///   login (see the README, "A clean environment"). False by default.
 ///
 /// Both backends keep `env` and `mcpServers` out of status and crash reports,
 /// and neither puts them on a command line. `printString` shows only their
 /// names; the values are still there to any code that reads the fields.
 ///
 /// `applyTo:` merges the options into a backend config dictionary under the
-/// keys "model", "reasoning", "systemPrompt", "mcpServers" and "env"; unset
-/// options add no key, so a backend's own defaults and existing callers are
+/// keys "model", "reasoning", "systemPrompt", "mcpServers", "env" and
+/// "cleanEnv"; unset options add no key, so a backend's own defaults and existing callers are
 /// unaffected.
 typed Value subclass: SessionOptions
   field: model :: String | Nil = nil
@@ -24,6 +28,21 @@ typed Value subclass: SessionOptions
   field: systemPrompt :: String | Nil = nil
   field: mcpServers :: Dictionary = #{}
   field: env :: Dictionary = #{}
+  field: cleanEnv :: Boolean = false
+
+  /// Every option but `cleanEnv`, which is false.
+  class model: model :: String | Nil
+      reasoning: reasoning :: String | Nil
+      systemPrompt: systemPrompt :: String | Nil
+      mcpServers: mcpServers :: Dictionary
+      env: env :: Dictionary -> SessionOptions =>
+    self new: #{
+      #model => model,
+      #reasoning => reasoning,
+      #systemPrompt => systemPrompt,
+      #mcpServers => mcpServers,
+      #env => env
+    }
 
   /// `config` with these options added.
   applyTo: config :: Dictionary -> Dictionary =>
@@ -33,10 +52,11 @@ typed Value subclass: SessionOptions
     self.systemPrompt isNil ifFalse: [merged := merged at: "systemPrompt" put: self.systemPrompt]
     self.mcpServers isEmpty ifFalse: [merged := merged at: "mcpServers" put: self.mcpServers]
     self.env isEmpty ifFalse: [merged := merged at: "env" put: self.env]
+    self.cleanEnv ifTrue: [merged := merged at: "cleanEnv" put: true]
     merged
 
   /// The fields, with `env` and `mcpServers` cut down to their names.
   printString -> String =>
-    "SessionOptions(env: {self.env keys printString}, mcpServers: {self.mcpServers keys printString}, model: {self.model printString}, reasoning: {self.reasoning printString}, systemPrompt: {self.systemPrompt printString})"
+    "SessionOptions(env: {self.env keys printString}, mcpServers: {self.mcpServers keys printString}, model: {self.model printString}, reasoning: {self.reasoning printString}, systemPrompt: {self.systemPrompt printString}, cleanEnv: {self.cleanEnv printString})"
 
   displayString -> String => self printString

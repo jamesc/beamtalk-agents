@@ -12,8 +12,8 @@
 /// - `#exit`: exit with this code after the boot lines.
 /// - `#initialize`: "success" (default), "error", or "none" (no answer).
 ///
-/// The fake records `argv.txt`, `mcp.txt` (the `--mcp-config` file and its
-/// mode), `pid.txt` (its OS process id) and `stdin.txt` in its directory.
+/// The fake records `argv.txt`, `env.txt` (its environment), `mcp.txt` (the `--mcp-config` file and
+/// its mode), `pid.txt` (its OS process id) and `stdin.txt` in its directory.
 Object subclass: FakeClaude
 
   /// Writes the fake into `dir` (created fresh). Answers the path to execute.

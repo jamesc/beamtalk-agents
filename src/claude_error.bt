@@ -15,6 +15,10 @@ typed AgentError subclass: ClaudeError
   class notFound: detail :: String -> ClaudeError =>
     self new: #{#kind => "not_found", #detail => detail}
 
+  /// The environment given for the CLI can't start it (see `cleanEnv`).
+  class invalidEnvironment: detail :: String -> ClaudeError =>
+    self new: #{#kind => "invalid_environment", #detail => detail}
+
   class responseTimeout: detail :: String -> ClaudeError =>
     self new: #{#kind => "response_timeout", #detail => detail}
 

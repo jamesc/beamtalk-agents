@@ -54,7 +54,8 @@ TestCase subclass: ClaudeBackendTest
       #reasoning => nil,
       #systemPrompt => nil,
       #mcpServers => #{},
-      #env => #{}
+      #env => #{},
+      #cleanEnv => false
     }
     self assert: (ClaudeBackend settingsFrom: #{}) equals: defaults
     nulls := #{

@@ -4,6 +4,50 @@ Agent backends for Beamtalk: `CodexClient` and `ClaudeBackend` subprocess
 clients behind the `AgentBackend` seam, with `CodexError`/`ClaudeError`
 taxonomies on a vendored `TaggedError` base.
 
+## Requirements
+
+Beamtalk 0.10.0 or later, for `Subprocess open:args:cleanEnv:dir:`. The first
+build that has it is the nightly of 2026-12-22 (c091257).
+
+## A clean environment
+
+By default a CLI inherits this node's environment, with the session's `env`
+added. With `cleanEnv` (`SessionOptions new withCleanEnv: true`, or
+`"cleanEnv" => true` in a backend config), `env` is the CLI's **whole**
+environment. Nothing is added, so pass what the CLI needs.
+
+`PATH` is required: without it the start fails with an error of kind
+`invalid_environment` and nothing is run.
+
+| Variable | For |
+|---|---|
+| `PATH` | the CLI and the tools it runs (required) |
+| `HOME` | the login and settings of both CLIs, by default |
+| `LANG`, `TMPDIR`, `USER`, `SHELL`, `TERM` | as your tools need them |
+| `SystemRoot`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `PATHEXT`, `ComSpec` | Windows |
+| `HTTPS_PROXY`, `NO_PROXY`, `NODE_EXTRA_CA_CERTS` and the like | if this node reaches the API through a proxy |
+
+To find its login, each CLI needs one of:
+
+| CLI | Login |
+|---|---|
+| `claude` | `HOME` (`USERPROFILE` on Windows), or `CLAUDE_CONFIG_DIR`, for a `claude login`; else `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` |
+| `codex` | `HOME` (for `~/.codex`) or `CODEX_HOME`, holding a `codex login` |
+
+For `codex`, `OPENAI_API_KEY` or `CODEX_API_KEY` alone did not sign the
+app-server in (0.179.0); run `codex login --with-api-key` with the same `HOME`
+or `CODEX_HOME` first. On macOS `claude` keeps its login in the Keychain, so
+pass `USER` as well (not checked here). Other providers (Bedrock, Vertex, a
+gateway) need their own variables.
+
+`cleanEnv` governs what the CLI is started with. The CLI is not started through
+a login shell, but it still reads its own files under `HOME` (settings, and
+possibly shell profiles for the commands it runs; not checked here). Where that
+matters, give it a `HOME` that holds only the login.
+
+With `cleanEnv`, the values of the variables in the first table are not treated
+as secrets: they are left readable in error texts.
+
 ## Token usage
 
 `sessionResult` answers a `SessionResult` with two token figures. They cover
