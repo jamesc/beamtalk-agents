@@ -22,8 +22,18 @@ typed AgentError subclass: CodexError
   class turnFailed: msg :: Dictionary -> CodexError =>
     self new: #{#kind => "turn_failed", #message => msg}
 
+  class turnFailed: msg :: Dictionary detail: detail :: String -> CodexError =>
+    self new: #{#kind => "turn_failed", #message => msg, #detail => detail}
+
   class turnCancelled: msg :: Dictionary -> CodexError =>
     self new: #{#kind => "turn_cancelled", #message => msg}
+
+  class turnCancelled: msg :: Dictionary detail: detail :: String -> CodexError =>
+    self new: #{#kind => "turn_cancelled", #message => msg, #detail => detail}
+
+  /// The app-server answered a request with a JSON-RPC error.
+  class requestFailed: detail :: String -> CodexError =>
+    self new: #{#kind => "request_failed", #detail => detail}
 
   class turnTimeout -> CodexError => self new: #{#kind => "turn_timeout"}
 

@@ -7,6 +7,12 @@
 ///
 /// Uses helper methods (launch, sendRequest:params:, etc.) for protocol steps.
 ///
+/// Failures: a `turn/completed` whose `turn.status` is "failed" or
+/// "interrupted" is an error, as is a JSON-RPC error answer to a request.
+/// Resume is not supported: "resumeSessionId" is ignored and `startSession`
+/// answers the new thread's id, so a caller that asked to resume sees an id it
+/// did not ask for.
+///
 /// Config is a plain Dictionary (no host-app config coupling, so this
 /// file moves between packages unchanged). Keys, both optional:
 /// "command" (default "codex app-server"), "readTimeoutMs" (default
@@ -223,6 +229,10 @@ typed Actor subclass: CodexClient
     {family, _} := Erlang os type
     family =:= #win32 ifTrue: [#("/c", command)] ifFalse: [#("-lc", command)]
 
+  /// `params.turn` of a message; missing or null reads as `{}`.
+  class turnOf: msg :: Dictionary -> Dictionary =>
+    self objectOr: ((self paramsOf: msg) at: "turn" ifAbsent: [nil])
+
   /// The session settings held by this client, as `threadStartParams:` reads them.
   settings -> Dictionary =>
     #{
@@ -320,11 +330,33 @@ typed Actor subclass: CodexClient
       ^self readUntilResponse: expectedId deadline: deadline
     ]
     #{?"id" => msgId, ?"method" => method} := parsedMsg
-    msgId == expectedId ifTrue: [^Result ok: parsedMsg]
+    msgId == expectedId ifTrue: [^self answerTo: parsedMsg]
     // Notification or different response — emit as event
     Logger debug: "codex event: " ++ (CodexClient logMethod: method)
     self emitEvent: parsedMsg
     self readUntilResponse: expectedId deadline: deadline
+
+  /// The response to our request, or the error it carries. A message with a
+  /// `method` is the server's own request, whatever its id.
+  answerTo: msg :: Dictionary -> Result(Dictionary, CodexError) =>
+    #{?"error" => error, ?"method" => method} := msg
+    (error =:= nil or: [method =/= nil])
+      ifTrue: [Result ok: msg]
+      ifFalse: [Result error: (CodexError requestFailed: (self cleanError: error))]
+
+  /// The `message` of an error object, with the session's secrets removed.
+  cleanError: error :: Object -> String =>
+    text := error match: [
+      #{"message" => m :: String} -> m;
+      _ -> ""
+    ]
+    ErrorText
+      clean: text
+      secrets: (ErrorText
+        secretsIn: self.env
+        mcpServers: self.mcpServers
+        inherited: #("OPENAI_API_KEY", "CODEX_API_KEY")
+      )
 
   // --- Session startup handshake ---
 
@@ -343,7 +375,7 @@ typed Actor subclass: CodexClient
       params: #{"clientInfo" => #{"name" => "symphony", "version" => "1.0"}, "capabilities" => #{}}
     initResp := self readResponse: initId timeout: readTimeout
     initResp isError ifTrue: [
-      Logger error: "codex initialize failed" metadata: #{"error" => initResp error displayString}
+      Logger error: "codex initialize failed" metadata: #{"error" => initResp error kind}
       self stopProcess
       ^Result error: (CodexError startupFailed: "initialize" detail: initResp error)
     ]
@@ -358,9 +390,7 @@ typed Actor subclass: CodexClient
       params: (CodexClient threadStartParams: self settings cwd: self.workspacePath)
     threadResp := self readResponse: threadReqId timeout: readTimeout
     threadResp isError ifTrue: [
-      Logger
-        error: "codex thread/start failed"
-        metadata: #{"error" => threadResp error displayString}
+      Logger error: "codex thread/start failed" metadata: #{"error" => threadResp error kind}
       self stopProcess
       ^Result error: (CodexError startupFailed: "thread/start" detail: threadResp error)
     ]
@@ -373,7 +403,7 @@ typed Actor subclass: CodexClient
       self.threadId := tid
       self.transcript := thread at: "path" ifAbsent: [nil]
       Logger info: "codex session ready" metadata: #{"threadId" => (LogSafe id: tid)}
-      #{"threadId" => tid}
+      #{"threadId" => tid, "confirmed" => true}
     ]
 
   // --- Turn management ---
@@ -400,7 +430,7 @@ typed Actor subclass: CodexClient
       )
     turnResp := self readResponse: turnId timeout: readTimeout
     turnResp isError ifTrue: [
-      Logger error: "codex turn/start failed" metadata: #{"error" => turnResp error displayString}
+      Logger error: "codex turn/start failed" metadata: #{"error" => turnResp error kind}
       ^turnResp
     ]
     turnResp map: [:turnData |
@@ -450,23 +480,42 @@ typed Actor subclass: CodexClient
       _ -> (self passThrough: msg method: method)
     ]
 
-  /// Result for `turn/completed`.
+  /// Result for `turn/completed`, which also ends a failed or interrupted turn
+  /// (`params.turn.status`).
   turnCompleted: msg :: Dictionary -> Result(Dictionary, CodexError) =>
+    turn := CodexClient turnOf: msg
+    (turn at: "status" ifAbsent: [nil]) match: [
+      "failed" -> (^self turnFailed: msg);
+      "interrupted" -> (^self turnCancelled: msg);
+      _ -> nil
+    ]
     Logger info: "codex turn completed"
     self emitEvent: msg
     Result ok: #{"status" => "completed", "message" => msg}
 
-  /// Error result for `turn/failed`.
+  /// Error result for a failed turn.
   turnFailed: msg :: Dictionary -> Result(Dictionary, CodexError) =>
-    Logger error: "codex turn failed" metadata: #{"method" => "turn/failed"}
+    Logger error: "codex turn failed"
     self emitEvent: msg
-    Result error: (CodexError turnFailed: msg)
+    text := self turnErrorText: msg
+    Result error: (CodexError turnFailed: (self withTurnError: msg text: text) detail: text)
 
-  /// Error result for `turn/cancelled`.
+  /// Error result for a cancelled or interrupted turn.
   turnCancelled: msg :: Dictionary -> Result(Dictionary, CodexError) =>
     Logger warn: "codex turn cancelled"
     self emitEvent: msg
-    Result error: (CodexError turnCancelled: msg)
+    text := self turnErrorText: msg
+    Result error: (CodexError turnCancelled: (self withTurnError: msg text: text) detail: text)
+
+  turnErrorText: msg :: Dictionary -> String =>
+    self cleanError: ((CodexClient turnOf: msg) at: "error" ifAbsent: [nil])
+
+  /// `msg` with the turn's error object cut down to the cleaned `text`.
+  withTurnError: msg :: Dictionary text: text :: String -> Dictionary =>
+    turn := CodexClient turnOf: msg
+    (turn at: "error" ifAbsent: [nil]) =:= nil ifTrue: [^msg]
+    params := CodexClient paramsOf: msg
+    msg at: "params" put: (params at: "turn" put: (turn at: "error" put: #{"message" => text}))
 
   /// Approves the request and continues streaming (nil).
   autoApprove: msg :: Dictionary -> Nil =>

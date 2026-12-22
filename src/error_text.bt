@@ -1,0 +1,50 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// ErrorText — a CLI's own error text, made safe to hand to the caller: the
+/// session's secrets (which a CLI may echo) are replaced with `[redacted]`.
+Object subclass: ErrorText
+
+  /// The secret values a session holds: its `env` values, the `env` and
+  /// `headers` values of its MCP servers, and the variables named `inherited`
+  /// that the subprocess gets from this process.
+  class secretsIn: env :: Dictionary
+      mcpServers: servers :: Dictionary
+      inherited: inherited :: List(String) -> List =>
+    found := env values
+    servers values do: [:server |
+      server match: [
+        s :: Dictionary -> #("env", "headers") do: [:key |
+          (s at: key ifAbsent: [nil]) match: [
+            d :: Dictionary -> (found := found ++ d values);
+            _ -> nil
+          ]
+        ];
+        _ -> nil
+      ]
+    ]
+    inherited do: [:name |
+      (Erlang os getenv: name) match: [
+        v :: String -> (found := found add: v);
+        _ -> nil
+      ]
+    ]
+    found
+
+  /// `text` without any of `secrets` (nor anything shaped like an `sk-` API
+  /// key), cut to 2000 characters. Each word of a secret is removed too, as a
+  /// header such as "Bearer TOKEN" may be echoed as the token alone. Words under
+  /// 4 characters are left alone.
+  class clean: text :: String secrets: secrets :: List -> String =>
+    result := text
+    secrets do: [:secret |
+      secret match: [
+        s :: String ->
+          (#(s) ++ (s splitOn: " ")) do: [:part |
+            part size >= 4 ifTrue: [result := result replaceAll: part with: "[redacted]"]
+          ];
+        _ -> nil
+      ]
+    ]
+    result := result replaceAllRegex: "sk-[A-Za-z0-9_-]\{8,}" with: "[redacted]"
+    result size > 2000 ifTrue: [(result take: 2000) ++ "..."] ifFalse: [result]

@@ -1,0 +1,240 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// A turn the CLI failed is never reported as completed, a rejected resume is
+// visible to the caller, and error text carries no secret. The result shapes
+// are the ones claude 2.1.354 and the codex 0.179.0 app-server schema use.
+
+TestCase subclass: FailedTurnTest
+
+  // --- Claude ---
+  testClaudeIsErrorWithSuccessSubtypeFailsTheTurn =>
+    backend := self
+      claude: "claude-is-error"
+      config: #{
+        "env" => #{"API_KEY" => "PLANTED_ENV"},
+        "mcpServers" => #{"s" => #{"headers" => #{"Authorization" => "Bearer PLANTED_MCP"}}}
+      }
+      printing: #(
+        self boot,
+        self json: #{
+          "type" => "result",
+          "subtype" => "success",
+          "is_error" => true,
+          "result" => "401 invalid key PLANTED_ENV PLANTED_MCP sk-ant-PLANTED0123456789"
+        }
+      )
+    self assert: backend startSession isOk
+    outcome := self drain: backend
+    self assert: outcome error kind equals: "turn_failed"
+    self assert: (outcome error displayString includesSubstring: "401 invalid key")
+    self assertNoSecretIn: outcome error displayString
+    self assertNoSecretIn: outcome error message printString
+    backend stop
+
+  testClaudeSuccessResultStillCompletes =>
+    backend := self
+      claude: "claude-ok"
+      config: #{}
+      printing: #(
+        self boot,
+        self json: #{"type" => "result", "subtype" => "success", "is_error" => false}
+      )
+    self assert: backend startSession isOk
+    self assert: ((self drain: backend) unwrap at: "status") equals: "completed"
+    backend stop
+
+  testClaudeResultErrorAsFirstEventFailsStartSession =>
+    backend := self
+      claude: "claude-first-error"
+      config: #{}
+      printing: #(
+        self json: #{
+          "type" => "result",
+          "subtype" => "success",
+          "is_error" => true,
+          "result" => "Invalid API key"
+        }
+      )
+    opened := backend startSession
+    self assert: opened isError
+    self assert: opened error kind equals: "startup_failed"
+    self assert: (opened error displayString includesSubstring: "Invalid API key")
+    backend stop
+
+  testClaudeRejectedResumeFailsStartSessionAsUnknownSession =>
+    backend := self
+      claude: "claude-unknown"
+      config: #{"resumeSessionId" => "gone"}
+      printing: #(self unknownSession)
+    opened := backend startSession
+    self assert: opened isError
+    self assert: opened error kind equals: "unknown_session"
+    self assert: (opened error displayString includesSubstring: "No conversation found")
+    // The result echoes the requested id; that is not a confirmation.
+    self assert: backend sessionResult sessionId equals: nil
+    backend stop
+
+  testClaudeRejectedResumeAfterAnotherEventFailsTheTurnAsUnknownSession =>
+    backend := self
+      claude: "claude-unknown-late"
+      config: #{"resumeSessionId" => "gone"}
+      printing: #(self boot, self unknownSession)
+    self assert: backend startSession isOk
+    self assert: (self drain: backend) error kind equals: "unknown_session"
+    self assert: backend sessionResult sessionId equals: nil
+    backend stop
+
+  testClaudeResumeIsUnconfirmedUntilInit =>
+    backend := self
+      claude: "claude-other-id"
+      config: #{"resumeSessionId" => "asked"}
+      printing: #(
+        self boot,
+        self json: #{"type" => "system", "subtype" => "init", "session_id" => "other"},
+        self json: #{"type" => "result", "subtype" => "success"}
+      )
+    self assert: backend startSession unwrap equals: #{"threadId" => "asked", "confirmed" => false}
+    self assert: backend sessionResult sessionId equals: nil
+    self drain: backend
+    // The CLI resumed under a different id: the caller sees it.
+    self assert: backend sessionResult sessionId equals: "other"
+    backend stop
+
+  testClaudeInitOnBootConfirmsTheSession =>
+    backend := self
+      claude: "claude-init-boot"
+      config: #{}
+      printing: #(self json: #{"type" => "system", "subtype" => "init", "session_id" => "s"})
+    self assert: backend startSession unwrap equals: #{"threadId" => "s", "confirmed" => true}
+    backend stop
+
+  // --- Codex ---
+  testCodexFailedTurnStatusFailsTheTurn =>
+    client := CodexClient
+      start: "/tmp"
+      config: #{"env" => #{"API_KEY" => "PLANTED_ENV"}}
+      onEvent: nil
+    outcome := client handleStreamMessage: (self
+      turnCompleted: "failed"
+      error: #{"message" => "401 Unauthorized PLANTED_ENV"}
+    )
+    self assert: outcome error kind equals: "turn_failed"
+    self assert: (outcome error displayString includesSubstring: "401 Unauthorized")
+    self assertNoSecretIn: outcome error displayString
+    self assertNoSecretIn: outcome error message printString
+    client stop
+
+  testCodexInterruptedTurnIsCancelled =>
+    client := CodexClient start: "/tmp" config: #{} onEvent: nil
+    outcome := client handleStreamMessage: (self turnCompleted: "interrupted" error: nil)
+    self assert: outcome error kind equals: "turn_cancelled"
+    client stop
+
+  testCodexCompletedTurnStatusStillCompletes =>
+    client := CodexClient start: "/tmp" config: #{} onEvent: nil
+    outcome := client handleStreamMessage: (self turnCompleted: "completed" error: nil)
+    self assert: (outcome unwrap at: "status") equals: "completed"
+    client stop
+
+  testCodexErrorResponseToThreadStartFailsStartSession =>
+    client := self
+      codex: "codex-thread-error"
+      printing: #(
+        self json: #{"id" => 1, "result" => #{}},
+        self json: #{"id" => 2, "error" => #{"code" => -32600, "message" => "no such model"}}
+      )
+    opened := client startSession
+    self assert: opened isError
+    self assert: opened error kind equals: "startup_failed"
+    self assert: (opened error displayString includesSubstring: "no such model")
+    client stop
+
+  testCodexErrorResponseToTurnStartFailsStartTurn =>
+    client := self
+      codex: "codex-turn-error"
+      printing: #(
+        self json: #{"id" => 1, "result" => #{}},
+        self json: #{"id" => 2, "result" => #{"thread" => #{"id" => "t"}}},
+        self json: #{"id" => 3, "error" => #{"code" => -32600, "message" => "thread is busy"}}
+      )
+    self assert: client startSession unwrap equals: #{"threadId" => "t", "confirmed" => true}
+    turn := client startTurn: "t" prompt: "p" title: "T"
+    self assert: turn isError
+    self assert: turn error kind equals: "request_failed"
+    self assert: (turn error displayString includesSubstring: "thread is busy")
+    client stop
+
+  // --- helpers ---
+  assertNoSecretIn: text :: String =>
+    self deny: (text includesSubstring: "PLANTED")
+
+  json: message :: Dictionary -> String => Json generate: message
+
+  /// What claude prints on boot, before the first prompt.
+  boot -> String => self json: #{"type" => "active_goal"}
+
+  /// What claude prints, then exits, for `--resume` with an id it doesn't know.
+  unknownSession -> String =>
+    self json: #{
+      "type" => "result",
+      "subtype" => "error_during_execution",
+      "is_error" => true,
+      "session_id" => "gone",
+      "errors" => #("No conversation found with session ID: gone"),
+      "startup_failure_reason" => "resume_target_not_found"
+    }
+
+  turnCompleted: status :: String error: error :: Dictionary | Nil -> Dictionary =>
+    #{
+      "method" => "turn/completed",
+      "params" => #{"turn" => #{"id" => "u", "status" => status, "error" => error}}
+    }
+
+  drain: backend =>
+    outcome := nil
+    steps := 0
+    [outcome isNil and: [steps < 30]] whileTrue: [
+      outcome := backend streamStep
+      steps := steps + 1
+    ]
+    self assert: outcome isNil equals: false
+    outcome
+
+  claude: name :: String
+      config: config :: Dictionary
+      printing: lines :: List(String) -> ClaudeBackend =>
+    dir := (File absolutePath: "target/bt-test-tmp/" ++ name) unwrap
+    script := self fakeCliIn: dir printing: lines
+    ClaudeBackend start: dir config: (config at: "command" put: script) onEvent: nil
+
+  codex: name :: String printing: lines :: List(String) -> CodexClient =>
+    dir := (File absolutePath: "target/bt-test-tmp/" ++ name) unwrap
+    script := self fakeCliIn: dir printing: lines
+    CodexClient start: dir config: #{"command" => script} onEvent: nil
+
+  /// A fake CLI (an escript, so it runs on Windows too): prints `lines`, then
+  /// reads stdin until it closes. Answers the path to execute.
+  fakeCliIn: dir :: String printing: lines :: List(String) -> String =>
+    File deleteAll: dir
+    File mkdirAll: dir
+    File
+      writeAll: dir ++ "/lines.txt"
+      contents: (lines inject: "" into: [:acc :l | acc ++ l ++ "\n"])
+    source := "#!/usr/bin/env escript\n" ++ "main(_) ->\n"
+      ++ "    Dir = filename:dirname(escript:script_name()),\n"
+      ++ "    \{ok, Data} = file:read_file(filename:join(Dir, ""lines.txt"")),\n"
+      ++ "    io:put_chars(Data),\n" ++ "    drain().\n\n" ++ "drain() ->\n"
+      ++ "    case io:get_line('') of\n" ++ "        eof -> ok;\n" ++ "        \{error, _} -> ok;\n"
+      ++ "        _ -> drain()\n" ++ "    end.\n"
+    File writeAll: dir ++ "/fake.es" contents: source
+    {family, _} := Erlang os type
+    family =:= #win32
+      ifTrue: [
+        File writeAll: dir ++ "/fake.cmd" contents: "@echo off\r\nescript ""%~dp0fake.es"" %*\r\n"
+        dir ++ "/fake.cmd"
+      ]
+      ifFalse: [
+        Erlang file change_mode: dir ++ "/fake.es" mode: 493
+        dir ++ "/fake.es"
+      ]

@@ -30,6 +30,13 @@ typed AgentError subclass: ClaudeError
   class turnFailed: msg :: Dictionary -> ClaudeError =>
     self new: #{#kind => "turn_failed", #message => msg}
 
+  class turnFailed: msg :: Dictionary detail: detail :: String -> ClaudeError =>
+    self new: #{#kind => "turn_failed", #message => msg, #detail => detail}
+
+  /// The CLI has no session by the id it was asked to resume.
+  class unknownSession: detail :: String message: msg :: Dictionary -> ClaudeError =>
+    self new: #{#kind => "unknown_session", #message => msg, #detail => detail}
+
   class turnCancelled: msg :: Dictionary -> ClaudeError =>
     self new: #{#kind => "turn_cancelled", #message => msg}
 
