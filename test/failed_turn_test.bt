@@ -94,7 +94,7 @@ TestCase subclass: FailedTurnTest
         self json: #{"type" => "system", "subtype" => "init", "session_id" => "other"},
         self json: #{"type" => "result", "subtype" => "success"}
       )
-    self assert: backend startSession unwrap equals: #{"threadId" => "asked", "confirmed" => false}
+    self assert: backend startSession unwrap equals: #{"threadId" => "asked"}
     self assert: backend sessionResult sessionId equals: nil
     self drain: backend
     // The CLI resumed under a different id: the caller sees it.
@@ -106,7 +106,7 @@ TestCase subclass: FailedTurnTest
       claude: "claude-init-boot"
       config: #{}
       printing: #(self json: #{"type" => "system", "subtype" => "init", "session_id" => "s"})
-    self assert: backend startSession unwrap equals: #{"threadId" => "s", "confirmed" => true}
+    self assert: backend startSession unwrap equals: #{"threadId" => "s"}
     self assert: backend sessionResult sessionId equals: "s"
     backend stop
 
@@ -159,7 +159,7 @@ TestCase subclass: FailedTurnTest
         self json: #{"id" => 2, "result" => #{"thread" => #{"id" => "t"}}},
         self json: #{"id" => 3, "error" => #{"code" => -32600, "message" => "thread is busy"}}
       )
-    self assert: client startSession unwrap equals: #{"threadId" => "t", "confirmed" => true}
+    self assert: client startSession unwrap equals: #{"threadId" => "t"}
     self assert: client sessionResult sessionId equals: "t"
     turn := client startTurn: "t" prompt: "p" title: "T"
     self assert: turn isError

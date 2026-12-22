@@ -20,11 +20,10 @@
 /// (proving boot) and the real id is recorded when `streamStep`
 /// sees init.
 ///
-/// Requested and confirmed ids: `startSession` answers
-/// `{"threadId" => id, "confirmed" => Boolean}`. Unconfirmed, the id is only
-/// the one asked for ("" for a new session); `sessionResult sessionId` stays
-/// nil until the CLI's init names the session, which after a resume may be a
-/// different id. A resume the CLI rejects is a ClaudeError of kind
+/// Requested and confirmed ids: the "threadId" `startSession` answers may be
+/// only the id asked for ("" for a new session). `sessionResult sessionId` is
+/// the confirmed one: nil until the CLI's init names the session, which after a
+/// resume may be a different id. A resume the CLI rejects is a ClaudeError of kind
 /// "unknown_session", from `startSession` or `streamStep`, so the caller can
 /// start a new session.
 ///
@@ -421,13 +420,13 @@ typed Actor subclass: ClaudeBackend
         self removeMcpConfig
         Logger info: "claude session ready" metadata: #{"sessionId" => (LogSafe id: sid)}
         self emitEvent: msg
-        ^Result ok: #{"threadId" => sid, "confirmed" => true}
+        ^Result ok: #{"threadId" => sid}
       ]
     ]
     self emitEvent: msg
     // A CLI that fails before any turn (a rejected resume, say) says so here.
     (ClaudeBackend isFailure: msg) ifTrue: [^self startFailed: msg]
-    Result ok: #{"threadId" => self bootThreadId, "confirmed" => false}
+    Result ok: #{"threadId" => self bootThreadId}
 
   startFailed: msg :: Dictionary -> Result(Dictionary, ClaudeError) =>
     Logger error: "claude session failed to start"

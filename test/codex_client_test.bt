@@ -182,7 +182,7 @@ TestCase subclass: CodexClientTest
       start: dir
       config: #{"command" => script, "model" => "m1", "reasoning" => "high"}
       onEvent: nil
-    self assert: client startSession unwrap equals: #{"threadId" => "thread-1", "confirmed" => true}
+    self assert: client startSession unwrap equals: #{"threadId" => "thread-1"}
     turn := client startTurn: "thread-1" prompt: "do it" title: "T"
     self assert: turn unwrap equals: #{"turnId" => "turn-1"}
     outcome := nil
