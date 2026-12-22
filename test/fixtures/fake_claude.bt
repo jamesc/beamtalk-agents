@@ -7,12 +7,13 @@
 /// until the first message, but it answers an `initialize` control request.
 /// `script` changes that; all keys are optional:
 /// - `#boot`: lines printed at boot, as SessionStart hooks cause.
+/// - `#stderr`: lines printed to stderr at boot.
 /// - `#turn`: lines printed at each user message.
 /// - `#exit`: exit with this code after the boot lines.
 /// - `#initialize`: "success" (default), "error", or "none" (no answer).
 ///
 /// The fake records `argv.txt`, `mcp.txt` (the `--mcp-config` file and its
-/// mode) and `stdin.txt` in its directory.
+/// mode), `pid.txt` (its OS process id) and `stdin.txt` in its directory.
 Object subclass: FakeClaude
 
   /// Writes the fake into `dir` (created fresh). Answers the path to execute.
@@ -23,6 +24,7 @@ Object subclass: FakeClaude
       writeAll: dir ++ "/script.json"
       contents: (Json generate: #{
         "boot" => (script at: #boot ifAbsent: [#()]),
+        "stderr" => (script at: #stderr ifAbsent: [#()]),
         "turn" => (script at: #turn ifAbsent: [#()]),
         "exit" => (script at: #exit ifAbsent: [nil]),
         "initialize" => (script at: #initialize ifAbsent: ["success"])

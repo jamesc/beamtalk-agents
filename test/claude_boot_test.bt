@@ -89,22 +89,73 @@ TestCase subclass: ClaudeBootTest
       equals: (ClaudeError startupFailed: "boot" detail: (ClaudeError portExit: 3))
     backend stop
 
-  testCliThatAnswersNothingTimesOut =>
+  testCliThatIgnoresInitializeStartsWhenTheTimeIsUp =>
+    // `initialize` is undocumented: another CLI version may not answer it.
     backend := self
       claude: "claude-boot-mute"
       config: #{"readTimeoutMs" => 1000}
-      script: #{#initialize => "none"}
+      script: #{
+        #initialize => "none",
+        #turn => #(Json generate: #{"type" => "result", "subtype" => "success"})
+      }
+      onEvent: nil
+    self assert: backend startSession unwrap equals: #{"threadId" => "", "confirmed" => false}
+    self assert: (backend startTurn: "" prompt: "p" title: "T") isOk
+    self assert: (self drain: backend) isOk
+    backend stop
+
+  testCliThatOnlyWritesToStderrFailsAndLeavesNoProcess =>
+    backend := self
+      claude: "claude-boot-stderr"
+      config: #{"readTimeoutMs" => 1000}
+      script: #{#initialize => "none", #stderr => #("PLANTED_STDERR")}
       onEvent: nil
     opened := backend startSession
     self assert: opened isError
     self
       assert: opened error
       equals: (ClaudeError startupFailed: "boot" detail: (ClaudeError responseTimeout: "boot"))
+    self assertNoProcess: "claude-boot-stderr"
+    backend stop
+
+  testFailedResultFromALiveCliLeavesNoProcess =>
+    backend := self
+      claude: "claude-boot-failed"
+      config: #{}
+      script: #{#boot => #(Json generate: #{"type" => "result", "is_error" => true})}
+      onEvent: nil
+    self assert: backend startSession error kind equals: "startup_failed"
+    self assertNoProcess: "claude-boot-failed"
+    backend stop
+
+  testStartThatRaisesLeavesNoProcess =>
+    backend := self
+      claude: "claude-boot-raise"
+      config: #{}
+      script: #{#boot => #(self hookStarted)}
+      onEvent: [:_event | self error: "callback failed"]
+    self assert: (Result tryDo: [backend startSession]) isError
+    self assertNoProcess: "claude-boot-raise"
     backend stop
 
   // --- helpers ---
   hookStarted -> String =>
     Json generate: #{"type" => "system", "subtype" => "hook_started"}
+
+  /// Waits (bounded) until the fake in `name` is gone. Skipped on Windows,
+  /// which has no `ps`.
+  assertNoProcess: name :: String =>
+    System osFamily =:= "win32" ifTrue: [^nil]
+    pid := (File readAll: (self dir: name) ++ "/pid.txt") unwrap
+    // Prints the id while the process runs. This BEAM's own id shows that it works.
+    probe := "ps -o pid= -p "
+    self deny: (OS run: probe ++ System pid printString) isEmpty
+    tries := 0
+    [(OS run: probe ++ pid) isEmpty not] whileTrue: [
+      tries > 100 ifTrue: [self fail: "the fake claude is still running"]
+      Erlang timer sleep: 50
+      tries := tries + 1
+    ]
 
   dir: name :: String -> String =>
     (File absolutePath: "target/bt-test-tmp/" ++ name) unwrap

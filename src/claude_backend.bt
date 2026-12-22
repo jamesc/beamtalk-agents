@@ -20,8 +20,11 @@
 /// `initialize` control request (as the Agent SDK sends) at boot, without a
 /// model call. So `startSession` sends one and takes the first event as proof
 /// of boot: the answer, or a hook event, since the CLI answers only when its
-/// SessionStart hooks are done. The real id is recorded when `streamStep` sees
-/// init. The answer holds account data, so it is never emitted.
+/// SessionStart hooks are done. `initialize` is not documented, so a CLI that
+/// answers nothing but is still running, with nothing on stderr, when
+/// `readTimeoutMs` is up counts as started too; the first turn then shows
+/// whether it works. The real id is recorded when `streamStep` sees init. The
+/// answer holds account data, so it is never emitted.
 ///
 /// Requested and confirmed ids: `startSession` answers
 /// `{"threadId" => id, "confirmed" => Boolean}`. Unconfirmed, the id is only
@@ -388,7 +391,8 @@ typed Actor subclass: ClaudeBackend
   /// Launches the subprocess, asks it to `initialize`, and waits for its
   /// first stdout event (the answer, or a SessionStart hook's event),
   /// proving the CLI booted. A CLI that fails or exits first fails the
-  /// start with its own error. Answers
+  /// start with its own error; one that stays silent, see `bootTimedOut`.
+  /// A failed start leaves no subprocess behind. Answers
   /// `{"threadId" => id}` — but the CLI only emits `system/init`
   /// (which carries the session id) after the first user message, so
   /// a fresh session answers "" here and the real id is recorded
@@ -401,8 +405,16 @@ typed Actor subclass: ClaudeBackend
     launchResult := self launch
     launchResult isError ifTrue: [^launchResult]
     deadline := (DateTime now asTimestamp * 1000) + self.readTimeoutMs
-    self requestInitialize
-    self awaitFirstEvent: deadline
+    [
+      self requestInitialize
+      self awaitFirstEvent: deadline
+    ]
+      on: Error
+      do: [:e |
+        // An `onEvent` block may raise, say.
+        self stopProcess
+        e signal
+      ]
 
   /// Sends the `initialize` request. A CLI that has already exited (a rejected
   /// resume, say) can't take it; what it printed and its exit code are still
@@ -415,12 +427,7 @@ typed Actor subclass: ClaudeBackend
 
   awaitFirstEvent: deadline :: Integer -> Result(Dictionary, ClaudeError) =>
     remaining := deadline - (DateTime now asTimestamp * 1000)
-    remaining <= 0 ifTrue: [
-      Logger warn: "claude boot timeout"
-      self stopProcess
-      ^Result
-        error: (ClaudeError startupFailed: "boot" detail: (ClaudeError responseTimeout: "boot"))
-    ]
+    remaining <= 0 ifTrue: [^self bootTimedOut]
     readTimeout := remaining > 1000 ifTrue: [1000] ifFalse: [remaining]
     event := self readEvent: readTimeout
     event isNil ifTrue: [^self awaitFirstEvent: deadline]
@@ -455,6 +462,21 @@ typed Actor subclass: ClaudeBackend
     // A CLI that fails before any turn (a rejected resume, say) says so here.
     (ClaudeBackend isFailure: msg) ifTrue: [^self startFailed: msg]
     self bootedUnconfirmed
+
+  /// The CLI printed no event in time (one that exited is reported by
+  /// `readEvent:`). If it wrote to stderr the start fails; the text may hold
+  /// secrets, so it is not repeated. Otherwise the CLI may just not know
+  /// `initialize`: go on, and let the first turn show whether it works.
+  /// A caller sees this only if its own call timeout (5 s by default, see
+  /// `withTimeout:`) is longer than `readTimeoutMs`.
+  bootTimedOut -> Result(Dictionary, ClaudeError) =>
+    (self.proc readStderrLine: 1) isNil ifTrue: [
+      Logger warn: "claude printed nothing at boot, going on without a sign that it started"
+      ^self bootedUnconfirmed
+    ]
+    Logger warn: "claude boot timeout"
+    self stopProcess
+    Result error: (ClaudeError startupFailed: "boot" detail: (ClaudeError responseTimeout: "boot"))
 
   /// The CLI has started, but hasn't named its session yet.
   bootedUnconfirmed -> Result(Dictionary, ClaudeError) =>

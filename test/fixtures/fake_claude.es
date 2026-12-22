@@ -5,7 +5,8 @@
 %% A fake `claude` CLI, set up by fake_claude.bt through script.json (next to
 %% this file). Like the real one (2.1.354) it prints nothing of its own accord:
 %% it answers an `initialize` control request, and prints its turn lines at
-%% each user message. Records argv.txt, mcp.txt and stdin.txt in its directory.
+%% each user message. Records argv.txt, mcp.txt, pid.txt and
+%% stdin.txt in its directory.
 
 main(Args) ->
     Dir = filename:dirname(escript:script_name()),
@@ -13,6 +14,8 @@ main(Args) ->
     record_mcp(Dir, Args),
     {ok, Bin} = file:read_file(filename:join(Dir, "script.json")),
     Script = json:decode(Bin),
+    ok = file:write_file(filename:join(Dir, "pid.txt"), os:getpid()),
+    io:put_chars(standard_error, [[L, $\n] || L <- maps:get(<<"stderr">>, Script)]),
     print(maps:get(<<"boot">>, Script)),
     case maps:get(<<"exit">>, Script) of
         null ->
