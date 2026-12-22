@@ -89,6 +89,10 @@ typed Actor subclass: ClaudeBackend
     )
 
   /// Spawns a new ClaudeBackend actor bound to the given workspace directory.
+  ///
+  /// `onEvent` gets the CLI's events as they are, under "raw". They are agent
+  /// output and the CLI's own error texts, so they can hold secrets, the ends
+  /// of a rejected API key included: don't log or show them as they are.
   class start: workspacePath :: String
       config: config :: Dictionary
       onEvent: callback :: Block(Dictionary, Object) | Nil -> ClaudeBackend =>
@@ -308,15 +312,15 @@ typed Actor subclass: ClaudeBackend
 
   /// The kind of failure `stderr` tells of (as worded by claude 2.1.354), in
   /// our own words, so that it can be shown; nil if it isn't a known one.
+  /// Reads the text of a failed turn too (an error's `displayString`).
   class failureReason: stderr :: String | Nil -> String | Nil =>
     (StderrTail does: stderr say: #("Invalid MCP configuration", "MCP config "))
       ifTrue: [^"the MCP configuration was not accepted"]
     (StderrTail does: stderr say: #("error: unknown option", "error: option '"))
       ifTrue: [^"a command-line option was not accepted"]
-    (StderrTail
-      does: stderr
-      say: #("Not logged in", "Please run /login", "claude auth login", "Invalid API key")
-    )
+    (StderrTail does: stderr say: #("Invalid API key", "invalid x-api-key"))
+      ifTrue: [^"the API key was rejected"]
+    (StderrTail does: stderr say: #("Not logged in", "Please run /login", "claude auth login"))
       ifTrue: [^"not signed in"]
     nil
 
