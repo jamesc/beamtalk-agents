@@ -197,14 +197,14 @@ TestCase subclass: CodexClientTest
     // The fake records each request before answering it.
     requests := ((File readAll: dir ++ "/stdin.txt") unwrap splitOn: "\n")
       select: [:line | line isEmpty not]
-    sent := requests collect: [:line | (Json parse: line) unwrap]
+    sent :: List(Dictionary) := requests collect: [:line | (Json parse: line) unwrap]
     self
       assert: (sent collect: [:m | m at: "method"])
       equals: #("initialize", "initialized", "thread/start", "turn/start")
     self
       assert: ((sent at: 3) at: "params")
       equals: #{"cwd" => dir, "model" => "m1"}
-    turnParams := (sent at: 4) at: "params"
+    turnParams :: Dictionary := (sent at: 4) at: "params"
     self assert: (turnParams at: "threadId") equals: "thread-1"
     self assert: (turnParams at: "effort") equals: "high"
     client stop

@@ -150,7 +150,7 @@ TestCase subclass: ClaudeDenialTest
 
   testRedactInKeepsEveryEntryWhenKeysComeOutTheSame =>
     value := #{"sk-aaaaaaaa1" => 1, "sk-bbbbbbbb2" => 2, "[redacted]" => 3, "SECRET" => 4}
-    redacted := ErrorText redactIn: value secrets: #("SECRET")
+    redacted :: Dictionary := ErrorText redactIn: value secrets: #("SECRET")
     self
       assert: redacted keys asSet
       equals: #("[redacted]", "[redacted] 2", "[redacted] 3", "[redacted] 4") asSet

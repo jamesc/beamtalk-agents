@@ -53,7 +53,7 @@ jobs:
         run: just build
 
       - name: Test
-        run: just test
+        run: beamtalk test --warnings-as-errors
 
   # Branch protection requires a check named exactly `ci`. The matrix legs
   # report as `ci (<os>)`, so this job gates on all of them under that name.
