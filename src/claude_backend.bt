@@ -111,7 +111,8 @@ typed Actor subclass: ClaudeBackend
   class secretSelectors -> List(Symbol) =>
     #(
       #handleMessage:, #noteControlResponse:, #startSession, #secrets, #streamStep, #emitEvent:,
-      #sendJson:, #noteUnread:, #emitDenied:toolUseId:input:, #withDenialsRedacted:
+      #sendJson:, #noteUnread:, #emitDenied:toolUseId:input:, #withDenialsRedacted:,
+      #handleControl:, #handlePermissionAsk:requestId:
     )
 
   /// Spawns a new ClaudeBackend actor bound to the given workspace directory.

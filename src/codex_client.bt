@@ -72,7 +72,7 @@ typed Actor subclass: CodexClient
     #(
       #settings, #startSession, #handleStreamMessage:, #streamStep, #readResponse:timeout:,
       #emitEvent:, #sendJson:, #sendRequest:params:, #nextRequest:params:, #startRequest:params:,
-      #secrets, #writeAtStart:, #sendNotification:params:, #noteUnread:, #redacted:
+      #secrets, #writeAtStart:, #sendNotification:params:, #noteUnread:, #redacted:, #inputRequired:
     )
 
   /// Spawns a new CodexClient actor bound to the given workspace directory.
