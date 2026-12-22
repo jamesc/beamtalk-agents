@@ -50,6 +50,100 @@ those of the variables in the first table other than the proxy row: paths, local
 and the like (`CliProcess basicVariables` has the list). A proxy URL can hold a
 password, so it is removed.
 
+## What an agent may do
+
+### Claude
+
+These are keys of the `ClaudeBackend` config, not of `SessionOptions`, as they
+mean something to Claude only. A key that is left out (or nil) adds no flag,
+except `"permissionMode"`, which has a default.
+
+| Key | Flag | What it does |
+|---|---|---|
+| `"permissionMode"` | `--permission-mode` | the CLI's mode, `"acceptEdits"` by default |
+| `"allowedTools"` | `--allowedTools` | tools (or rules such as `Bash(just test)`) that need no permission |
+| `"disallowedTools"` | `--disallowedTools` | tools that are always refused |
+| `"settingSources"` | `--setting-sources` | which settings files are read: a list of `"user"`, `"project"` and `"local"`. `#()` reads none of them. Left out, the CLI reads all three |
+| `"strictMcpConfig"` | `--strict-mcp-config` | when true, only the servers in `"mcpServers"` are started, and none from `.mcp.json`, `~/.claude.json`, a plugin or claude.ai |
+| `"pluginDirs"` | `--plugin-dir`, once for each | a list of plugins to load, each a directory or a `.zip` |
+
+What the CLI doesn't decide by itself it asks the backend, which allows what the
+mode or `"allowedTools"` allows by name and denies the rest.
+
+#### What a workspace can change
+
+**Without isolation, the files in a workspace can widen the agent's rights.** By
+default the CLI also obeys the following, whatever `"allowedTools"` says and
+without asking the backend:
+
+- allow rules in `.claude/settings.json` and `.claude/settings.local.json`, in
+  the workspace or in the git repository around it. Git need not track them;
+- hooks in those files: they run commands, and a `PreToolUse` hook can approve
+  any tool;
+- `.mcp.json`, whose servers are started;
+- the user's own `~/.claude/settings.json` and `~/.claude.json`.
+
+Anyone who can write to the workspace can add such a file: the repository that was
+cloned, or a command an earlier session ran. To shut all of these out:
+
+```beamtalk
+ClaudeBackend
+  start: workspace
+  config: #{
+    "settingSources" => #(),
+    "strictMcpConfig" => true,
+    "pluginDirs" => #("/opt/my-plugins/reviewer")
+  }
+  onEvent: nil
+```
+
+- `"mcpServers"` still work. Skills in `.claude/skills` and the instructions in
+  `CLAUDE.md` are no longer read; pass skills in a plugin, where they are named
+  `plugin:skill`.
+- A plugin can hold hooks, so keep its directory where the agent can't write. A
+  relative path is taken from the workspace. A path that doesn't exist doesn't
+  stop the CLI: the session goes on without the plugin, and `plugin_errors` in
+  the CLI's `system`/`init` event says so.
+- According to Claude's documentation (not checked here), policy that an
+  administrator set on the machine still applies, and Claude's memory of the
+  project is still read (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` in `env` turns that
+  off).
+
+The rest was checked with Claude Code 2.1.356, but for claude.ai's servers.
+Isolation limits what the *files* can allow. It is no sandbox: a command that is
+allowed can do whatever this node's user can.
+
+#### Refused tools
+
+`onEvent` gets an event for each tool the backend denies. Its `"method"` is
+`"permission_denied"`, and its `"raw"` is
+
+```beamtalk
+#{
+  "type" => "permission_denied",
+  "tool_name" => "Bash",
+  "tool_use_id" => "toolu_01...",
+  "tool_input" => #{"command" => "git push"}
+}
+```
+
+A tool that the CLI refuses without asking (`"disallowedTools"`, mode
+`"dontAsk"`) isn't in these events. The CLI reports most of them in a `system`
+message of subtype `permission_denied`, without the input. The full list for a
+turn, of both kinds, is `permission_denials` in the CLI's `result` message: in
+its event, in the `"message"` of the turn's result, and in the `message` of the
+error if the turn failed. Entries have the same three fields as above.
+
+The session's secrets are replaced with `[redacted]` in the event and in
+`permission_denials`, the same ones as in error texts. A secret the session
+doesn't know of stays, and other events are passed on as the CLI wrote them.
+
+### Codex
+
+`CodexClient` has no such limits. It always asks for the sandbox policy
+`dangerFullAccess` and approves everything the app-server asks for, so **a Codex
+agent can do whatever this node's user can**, and no config key changes that.
+
 ## Token usage
 
 `sessionResult` answers a `SessionResult` with two token figures. They cover

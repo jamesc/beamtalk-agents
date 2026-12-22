@@ -1,0 +1,195 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// What the caller hears of a denied tool: the backend's own event, and
+// `permission_denials` in the CLI's `result`. Neither holds a secret of the
+// session.
+
+TestCase subclass: ClaudeDenialTest
+
+  testADeniedToolIsAnEvent =>
+    input := #{"command" => "git push", "description" => "Push"}
+    events := self eventsOf: #(self ask: "Bash" input: input, self doneWith: #())
+    denied := self denialsIn: events
+    self
+      assert: denied size
+      equals: 1
+    self
+      assert: (denied first at: "raw")
+      equals: #{
+        "type" => "permission_denied",
+        "tool_name" => "Bash",
+        "tool_use_id" => "toolu_1",
+        "tool_input" => input
+      }
+    // The same shape as every other event.
+    self
+      assert: denied first keys asSet
+      equals: #("raw", "method", "usage", "rateLimits", "timestamp") asSet
+    self
+      assert: (events collect: [:e | e at: "method"])
+      equals: #("permission_denied", "result")
+
+  testAnAllowedToolIsNoDenial =>
+    events := self
+      eventsOf: #(self ask: "Bash" input: #{"command" => "ls"}, self doneWith: #())
+      config: #{"allowedTools" => #("Bash")}
+    self assert: (self denialsIn: events) equals: #()
+
+  testADisallowedToolIsAnEvent =>
+    events := self
+      eventsOf: #(self ask: "Bash" input: #{}, self doneWith: #())
+      config: #{"permissionMode" => "bypassPermissions", "disallowedTools" => #("Bash")}
+    self assert: (self denialsIn: events) size equals: 1
+
+  testAQuestionToTheUserIsADenialToo =>
+    events := self eventsOf: #(self ask: "AskUserQuestion" input: #{"questions" => #()})
+    denied := self denialsIn: events
+    self assert: denied size equals: 1
+    self assert: ((denied first at: "raw") at: "tool_name") equals: "AskUserQuestion"
+
+  testADenialWithoutIdOrInputIsStillAnEvent =>
+    line := Json generate: #{
+      "type" => "control_request",
+      "request_id" => "r1",
+      "request" => #{"subtype" => "can_use_tool", "tool_name" => nil}
+    }
+    denied := self denialsIn: (self eventsOf: #(line, self doneWith: #()))
+    self
+      assert: (denied first at: "raw")
+      equals: #{
+        "type" => "permission_denied",
+        "tool_name" => "unknown",
+        "tool_use_id" => nil,
+        "tool_input" => #{}
+      }
+
+  testSecretsAreRemovedFromADenial =>
+    events := self eventsOf: #(self ask: "Bash" input: self secretInput, self doneWith: #())
+    self
+      assert: ((self denialsIn: events) first at: "raw" |> at: "tool_input")
+      equals: self cleanInput
+
+  testPermissionDenialsArePassedOnWithoutSecrets =>
+    results := self run: #(self doneWith: #(self denial)) config: #{}
+    event := (results at: #events) last
+    self assert: (event at: "raw" |> at: "permission_denials") equals: #(self cleanDenial)
+    message := (results at: #outcome) unwrap at: "message"
+    self assert: (message at: "permission_denials") equals: #(self cleanDenial)
+
+  testTheErrorOfAFailedTurnHoldsNoSecretOfADenial =>
+    failed := Json generate: #{
+      "type" => "result",
+      "subtype" => "error_max_turns",
+      "permission_denials" => #(self denial)
+    }
+    results := self run: #(failed) config: #{}
+    error := (results at: #outcome) error
+    self assert: (error message at: "permission_denials") equals: #(self cleanDenial)
+    self deny: (error printString includesSubstring: "PLANTED")
+
+  testAResultWithoutDenialsIsUnchanged =>
+    line := Json generate: #{"type" => "result", "subtype" => "success"}
+    events := self eventsOf: #(line)
+    self assert: (events last at: "raw") equals: #{"type" => "result", "subtype" => "success"}
+
+  testRedactInKeepsWhatIsNoString =>
+    value := #{"n" => 1, "f" => false, "z" => nil, "l" => #(1.5, "SECRET", #("a SECRET b"))}
+    self
+      assert: (ErrorText redactIn: value secrets: #("SECRET"))
+      equals: #{
+        "n" => 1,
+        "f" => false,
+        "z" => nil,
+        "l" => #(1.5, "[redacted]", #("a [redacted] b"))
+      }
+
+  testRedactInKeepsEveryEntryWhenKeysComeOutTheSame =>
+    value := #{"sk-aaaaaaaa1" => 1, "sk-bbbbbbbb2" => 2, "[redacted]" => 3, "SECRET" => 4}
+    redacted := ErrorText redactIn: value secrets: #("SECRET")
+    self
+      assert: redacted keys asSet
+      equals: #("[redacted]", "[redacted] 2", "[redacted] 3", "[redacted] 4") asSet
+    self
+      assert: redacted values asSet
+      equals: #(1, 2, 3, 4) asSet
+
+  // --- helpers ---
+
+  /// An input with a secret of `env` and one of an MCP server, at every depth,
+  /// and a key the session doesn't know of.
+  secretInput -> Dictionary =>
+    #{
+      "command" => "curl -H PLANTED_ENV x",
+      "edits" => #(#{"new" => "PLANTED_MCP"}, "sk-abcdefgh12345678"),
+      "PLANTED_ENV" => 1
+    }
+
+  cleanInput -> Dictionary =>
+    #{
+      "command" => "curl -H [redacted] x",
+      "edits" => #(#{"new" => "[redacted]"}, "[redacted]"),
+      "[redacted]" => 1
+    }
+
+  denial -> Dictionary =>
+    #{"tool_name" => "Bash", "tool_use_id" => "toolu_1", "tool_input" => self secretInput}
+
+  cleanDenial -> Dictionary =>
+    #{"tool_name" => "Bash", "tool_use_id" => "toolu_1", "tool_input" => self cleanInput}
+
+  /// The CLI's question whether it may use a tool (as sent by 2.1.356).
+  ask: tool :: String input: input :: Dictionary -> String =>
+    Json generate: #{
+      "type" => "control_request",
+      "request_id" => "r1",
+      "request" => #{
+        "subtype" => "can_use_tool",
+        "tool_name" => tool,
+        "input" => input,
+        "tool_use_id" => "toolu_1"
+      }
+    }
+
+  doneWith: denials :: List -> String =>
+    Json generate: #{"type" => "result", "subtype" => "success", "permission_denials" => denials}
+
+  denialsIn: events :: List(Dictionary) -> List(Dictionary) =>
+    events select: [:e | (e at: "method") =:= "permission_denied"]
+
+  eventsOf: lines :: List -> List(Dictionary) =>
+    self eventsOf: lines config: #{}
+
+  eventsOf: lines :: List config: config :: Dictionary -> List(Dictionary) =>
+    (self run: lines config: config) at: #events
+
+  /// Runs a turn in which the fake CLI prints `lines`. Answers its `#events`,
+  /// in order, and its `#outcome`.
+  run: lines :: List config: config :: Dictionary -> Dictionary(Symbol, Dynamic) =>
+    dir := (File absolutePath: "target/bt-test-tmp/denial-{Uuid v4}") unwrap
+    command := FakeClaude in: dir script: #{#turn => lines}
+    seen := Ets new: #claudeDenialEvents type: #orderedSet
+    backend := ClaudeBackend
+      start: dir
+      config: (#{
+        "command" => command,
+        "env" => #{"API_KEY" => "PLANTED_ENV"},
+        "mcpServers" => #{"s" => #{"headers" => #{"Authorization" => "PLANTED_MCP"}}}
+      } merge: config
+      )
+      onEvent: [:event | seen at: seen size put: event]
+    self assert: backend startSession isOk
+    self assert: (backend startTurn: "" prompt: "p" title: "T") isOk
+    outcome := nil
+    steps := 0
+    [outcome isNil and: [steps < 30]] whileTrue: [
+      outcome := backend streamStep
+      steps := steps + 1
+    ]
+    backend stopProcess
+    backend stop
+    File deleteAll: dir
+    self deny: outcome isNil
+    events := seen keys sort collect: [:k | seen at: k]
+    seen delete
+    #{#events => events, #outcome => outcome}

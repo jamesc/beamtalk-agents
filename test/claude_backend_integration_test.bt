@@ -112,6 +112,40 @@ TestCase subclass: ClaudeBackendIntegrationTest
     self assert: secondPatient sessionResult sessionId equals: sessionId
     self stopPatient: secondPatient backend: second
 
+  testAWorkspaceHookRunsOnlyWithoutIsolation =>
+    // SessionStart hooks run before the model is asked, so this needs none.
+    self.hasClaude ifFalse: [^self skip: "claude not installed"]
+    self assert: (self hookRunsWith: #{}) equals: true
+    self assert: (self hookRunsWith: #{"settingSources" => #("user")}) equals: false
+    isolated := #{
+      "settingSources" => #(),
+      "strictMcpConfig" => true,
+      "pluginDirs" => #((File absolutePath: self.tmpDir) unwrap)
+    }
+    self assert: (self hookRunsWith: isolated) equals: false
+
+  /// Whether a hook in the workspace's `.claude/settings.json` runs at the start
+  /// of a session with `options`.
+  hookRunsWith: options :: Dictionary -> Boolean =>
+    marker := (File absolutePath: self.tmpDir ++ "/hook-ran") unwrap
+    File deleteAll: marker
+    hook := #{"type" => "command", "command" => "echo ran > '{marker}'"}
+    (File mkdirAll: self.tmpDir ++ "/.claude") unwrap
+    (File
+      writeAll: self.tmpDir ++ "/.claude/settings.json"
+      contents: (Json generate: #{"hooks" => #{"SessionStart" => #(#{"hooks" => #(hook)})}})
+    ) unwrap
+    backend := self offlineBackend: options
+    patient := self patient: backend
+    self assert: patient startSession isOk
+    // The session starts at the hook's first event. The end of a turn is past
+    // the end of the hook.
+    self assert: (patient startTurn: "" prompt: "hello" title: "test") isOk
+    outcome := self pollStreamStep: patient deadline: (DateTime now asTimestamp * 1000) + 30000
+    self stopPatient: patient backend: backend
+    self assert: outcome error kind equals: "turn_failed"
+    File exists: marker
+
   /// A backend whose CLI can't reach a model, with a home of its own.
   offlineBackend: options :: Dictionary =>
     home := (File absolutePath: self.tmpDir ++ "/home") unwrap
