@@ -4,6 +4,8 @@
 /// PrivateFile — a temporary file only its owner can read, for configuration
 /// that carries secrets and would otherwise go on a command line (where `ps`
 /// shows it). The file sits in its own directory (mode 0700) and has mode 0600.
+/// A killed owner never removes its directory, so writing a new file also
+/// removes this user's directories older than a day.
 Object subclass: PrivateFile
 
   /// Writes `contents` to a new private file and answers its path.
@@ -16,6 +18,10 @@ Object subclass: PrivateFile
       (Erlang file change_mode: dir mode: 448) unwrap
       (File writeAll: path contents: contents) unwrap
       (Erlang file change_mode: path mode: 384) unwrap
+      // Best effort: a failed sweep must not fail this write. The new
+      // directory's owner is this user.
+      Result
+        tryDo: [self removeStaleIn: File tempDirectory owner: (self ownerOf: dir) olderThan: 86400]
       path
     ]
     written isError ifTrue: [self remove: path]
@@ -26,3 +32,33 @@ Object subclass: PrivateFile
     File delete: path
     Erlang file del_dir: (Erlang filename dirname: path)
     nil
+
+  /// The numeric owner of `path` itself (a link is not followed); 0 on Windows.
+  class ownerOf: path :: String -> Integer =>
+    Erlang erlang element: 13 with: (Erlang file read_link_info: path) unwrap
+
+  /// Removes the directories `write:` made under `root` that `owner` owns and
+  /// that were last changed more than `seconds` ago. Only the file `write:`
+  /// puts there is deleted, so a directory holding anything else stays.
+  class removeStaleIn: root :: String
+      owner: owner :: Integer
+      olderThan: seconds :: Integer -> Nil =>
+    (File listDirectory: root) unwrap do: [:name |
+      (self isOwnName: name) ifTrue: [
+        dir := root ++ "/" ++ name
+        // Another process may remove it while we look.
+        Result tryDo: [
+          info := (Erlang file read_link_info: dir) unwrap
+          age := DateTime now asTimestamp - (File lastModified: dir) unwrap asTimestamp
+          ((Erlang erlang element: 3 with: info) =:= #directory
+            and: [(self ownerOf: dir) =:= owner and: [age > seconds]]
+          )
+            ifTrue: [self remove: dir ++ "/private.json"]
+        ]
+      ]
+    ]
+    nil
+
+  /// True for a name `write:` gives its directories.
+  class isOwnName: name :: String -> Boolean =>
+    (name startsWith: "beamtalk-agents-") and: [Uuid isValid: (name drop: 16)]

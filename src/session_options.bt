@@ -11,8 +11,8 @@
 ///   set on the spawned process, never put on a command line.
 ///
 /// Both backends keep `env` and `mcpServers` out of status and crash reports,
-/// and neither puts them on a command line. This value itself does not redact:
-/// printing a SessionOptions shows them.
+/// and neither puts them on a command line. `printString` shows only their
+/// names; the values are still there to any code that reads the fields.
 ///
 /// `applyTo:` merges the options into a backend config dictionary under the
 /// keys "model", "reasoning", "systemPrompt", "mcpServers" and "env"; unset
@@ -34,3 +34,9 @@ typed Value subclass: SessionOptions
     self.mcpServers isEmpty ifFalse: [merged := merged at: "mcpServers" put: self.mcpServers]
     self.env isEmpty ifFalse: [merged := merged at: "env" put: self.env]
     merged
+
+  /// The fields, with `env` and `mcpServers` cut down to their names.
+  printString -> String =>
+    "SessionOptions(env: {self.env keys printString}, mcpServers: {self.mcpServers keys printString}, model: {self.model printString}, reasoning: {self.reasoning printString}, systemPrompt: {self.systemPrompt printString})"
+
+  displayString -> String => self printString

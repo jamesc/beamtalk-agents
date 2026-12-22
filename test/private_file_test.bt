@@ -1,0 +1,59 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// PrivateFile removes the directories a killed backend left behind: only its
+// own kind, only this user's, and only old ones.
+
+TestCase subclass: PrivateFileTest
+
+  testRemovesAStaleDirectoryOfThisUser =>
+    root := self freshRoot: "stale"
+    dir := self leftoverIn: root named: "beamtalk-agents-" ++ Uuid v4 asString
+    PrivateFile removeStaleIn: root owner: (PrivateFile ownerOf: root) olderThan: -1
+    self deny: (File exists: dir)
+
+  testKeepsARecentDirectory =>
+    root := self freshRoot: "recent"
+    dir := self leftoverIn: root named: "beamtalk-agents-" ++ Uuid v4 asString
+    PrivateFile removeStaleIn: root owner: (PrivateFile ownerOf: root) olderThan: 86400
+    self assert: (File exists: dir ++ "/private.json")
+
+  testKeepsAnotherUsersDirectory =>
+    root := self freshRoot: "other-owner"
+    dir := self leftoverIn: root named: "beamtalk-agents-" ++ Uuid v4 asString
+    PrivateFile removeStaleIn: root owner: (PrivateFile ownerOf: root) + 1 olderThan: -1
+    self assert: (File exists: dir ++ "/private.json")
+
+  testKeepsDirectoriesItDidNotName =>
+    root := self freshRoot: "names"
+    other := self leftoverIn: root named: "beamtalk-agents-notes"
+    unrelated := self leftoverIn: root named: "something-else"
+    PrivateFile removeStaleIn: root owner: (PrivateFile ownerOf: root) olderThan: -1
+    self assert: (File exists: other ++ "/private.json")
+    self assert: (File exists: unrelated ++ "/private.json")
+
+  testKeepsOtherFilesInAStaleDirectory =>
+    root := self freshRoot: "extra"
+    dir := self leftoverIn: root named: "beamtalk-agents-" ++ Uuid v4 asString
+    File writeAll: dir ++ "/keep.txt" contents: "x"
+    PrivateFile removeStaleIn: root owner: (PrivateFile ownerOf: root) olderThan: -1
+    self assert: (File exists: dir ++ "/keep.txt")
+
+  testWriteStillAnswersANewFile =>
+    path := (PrivateFile write: "\{}") unwrap
+    self assert: (File readAll: path) unwrap equals: "\{}"
+    PrivateFile remove: path
+    self deny: (File exists: path)
+
+  // --- helpers ---
+  freshRoot: name :: String -> String =>
+    root := (File absolutePath: "target/bt-test-tmp/private-" ++ name) unwrap
+    File deleteAll: root
+    File mkdirAll: root
+    root
+
+  leftoverIn: root :: String named: name :: String -> String =>
+    dir := root ++ "/" ++ name
+    File mkdirAll: dir
+    File writeAll: dir ++ "/private.json" contents: "\{}"
+    dir
