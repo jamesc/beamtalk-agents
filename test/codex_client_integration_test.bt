@@ -72,9 +72,13 @@ TestCase subclass: CodexClientIntegrationTest
     self deny: ((self assertOk: turnResult) at: "turnId") isNil
     // Stream step-by-step until turn completes
     streamResult := self pollStreamStep: client deadline: (DateTime now asTimestamp * 1000) + 60000
-    self assertOk: streamResult
     client stopProcess
     client stop
+    (streamResult isError
+      and: [(CodexClient failureReason: streamResult error displayString) =:= "not signed in"]
+    )
+      ifTrue: [^self skip: "codex not signed in"]
+    self assertOk: streamResult
 
   pollStreamStep: client deadline: deadline =>
     result := client streamStep

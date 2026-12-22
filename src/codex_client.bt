@@ -956,9 +956,11 @@ typed Actor subclass: CodexClient
     self emitEvent: asked
     Result error: (CodexError turnInputRequired: asked)
 
-  /// Unsupported tool call: answer it and continue streaming (nil).
+  /// Unsupported tool call: answer it and continue streaming (nil). Codex asks
+  /// only for tools that a client has registered, and this one registers none.
   rejectToolCall: msg :: Dictionary -> Nil =>
     Logger warn: "codex unsupported tool call" metadata: #{"method" => "item/tool/call"}
+    // Not the shape of 0.179.0, which wants `contentItems` beside `success`.
     self sendJson: #{
       "id" => (msg at: "id" ifAbsent: [nil]),
       "result" => #{"success" => false, "error" => "unsupported_tool_call"}

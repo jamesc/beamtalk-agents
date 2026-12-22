@@ -15,7 +15,8 @@
   - Codex's own MCP servers, hooks, plugins, apps, web search and `notify` are off
     unless the sandbox is `"danger-full-access"`.
   - `startSession` fails with the new kind `unsafe_configuration` if Codex can't be
-    held to this. The likeliest reason is a file in `~/.codex/rules`.
+    held to this. The likeliest reason is a file in `~/.codex/rules`;
+    the error names it.
 
 ### Added
 

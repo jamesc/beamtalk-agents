@@ -184,11 +184,13 @@ typed Value subclass: CodexPolicy
   class objectionToRulesIn: dir :: String -> String | Nil =>
     (File listDirectory: dir)
       ifOk: [:names :: List(String) |
-        (names anySatisfy: [:name | name lowercase endsWith: ".rules"])
-          ifTrue: [
-            "codex has rules in {dir}, which can let commands out of the sandbox. Remove them, or set CODEX_HOME to a directory that holds only the login"
+        rules := (names select: [:name | name lowercase endsWith: ".rules"]) sort
+        rules isEmpty
+          ifTrue: [nil]
+          ifFalse: [
+            files := (rules collect: [:name | "{dir}/{name}"]) join: ", "
+            "codex has rules that can let commands out of the sandbox: {files}. Remove them, or set CODEX_HOME in env to a directory that holds only the login"
           ]
-          ifFalse: [nil]
       ]
       ifError: [:_e | "the rules of codex in {dir} can't be read"]
 

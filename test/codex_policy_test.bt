@@ -133,6 +133,19 @@ TestCase subclass: CodexPolicyTest
     self deny: (policy allowsCommand: #{"command" => "/bin/bash -lc 'just test'"} workspace: "/w")
     self deny: (policy allowsCommand: #{"command" => nil, "cwd" => "/w"} workspace: "/w")
 
+  /// The README recommends it.
+  testGitWithItsHooksOffCanBeListed =>
+    line := "git -c core.hooksPath=/dev/null -C clone push"
+    self assert: (CodexPolicy isCommand: line ++ " *")
+    policy := CodexPolicy new withAllowedCommands: #(line ++ " *")
+    asks := [:text :: String |
+      policy
+        allowsCommand: #{"command" => "/bin/bash -lc '" ++ text ++ "'", "cwd" => "/w"}
+        workspace: "/w"
+    ]
+    self assert: (asks value: line ++ " origin main")
+    self deny: (asks value: "git -C clone push origin main")
+
   testInputForARunningCommandAndHostsAreNotCommands =>
     params :: Dictionary := #{"command" => "/bin/bash -lc 'just test'", "cwd" => "/w"}
     self assert: (self policy allowsCommand: (params at: "kind" put: "command") workspace: "/w")
@@ -161,7 +174,12 @@ TestCase subclass: CodexPolicyTest
     (File mkdirAll: dir ++ "/rules") unwrap
     self assert: (CodexPolicy objectionToHome: dir) equals: nil
     (File writeAll: dir ++ "/rules/default.rules" contents: "") unwrap
-    self assert: ((CodexPolicy objectionToHome: dir) includesSubstring: "codex has rules")
+    (File writeAll: dir ++ "/rules/a.rules" contents: "") unwrap
+    (File writeAll: dir ++ "/rules/notes.txt" contents: "") unwrap
+    objection := CodexPolicy objectionToHome: dir
+    self assert: (objection includesSubstring: "/rules/a.rules, ")
+    self assert: (objection includesSubstring: "/rules/default.rules. Remove")
+    self assert: (objection includesSubstring: "CODEX_HOME")
     File deleteAll: dir
     self assert: ((CodexPolicy objectionToHome: dir) includesSubstring: "can't be read")
     self assert: ((CodexPolicy objectionToHome: nil) includesSubstring: "does not say where")

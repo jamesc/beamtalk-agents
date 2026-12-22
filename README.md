@@ -180,7 +180,8 @@ A value that isn't known fails `startSession` with the kind `invalid_option`.
   directory, set `TMPDIR` in `env` to one in the workspace.
 - **Only the workspace's own `.git` is protected**, so `git commit` there has to
   be listed. In a repository in a subdirectory the agent can commit, but also
-  change the hooks and settings that git obeys.
+  change the hooks and settings that git obeys: see
+  [Listing git](#listing-git).
 - **An agent can still read** the files of this node's user, Codex's login
   included.
 
@@ -213,6 +214,32 @@ is `exec_command` (with `"command"`, `"cwd"` and `"reason"` as its input),
 `mcp__<server>__<tool>`, or else the name of the request. A command that fails in
 the sandbox is no denial and has no such event.
 
+#### Listing git
+
+A listed command runs outside the sandbox, so a listed `git` runs there what the
+agent has put into a repository that it can write, such as a clone in a
+subdirectory. **No listed `git push` is safe in such a repository.** At least turn
+the hooks off:
+
+```text
+git -c core.hooksPath=/dev/null -C clone push *
+```
+
+That stops hooks in `.git/hooks` and in a `core.hooksPath` of the repository
+(tried with git 2.43). It doesn't stop:
+
+- **Programs named in `.git/config`**: `core.sshCommand`, `credential.helper`,
+  `remote.<name>.receivepack` and an `ext::` remote all ran on a push;
+  `core.fsmonitor`, `gpg.program` and filters ran on `commit` or `add`. By its
+  documentation, newer git can name hooks there as well.
+- **Arguments that the final ` *` lets in**: `--receive-pack=<program>` runs a
+  program with nothing planted at all.
+- **Another destination**: the agent can push elsewhere, with your credentials.
+
+To be safe, don't list `git push`. Push from your own code, out of a clone the agent
+can't write: `git fetch <the agent's clone> <branch>` there, then push. With all of
+the above planted in the agent's clone, neither step ran any of it.
+
 #### What Codex's own files can change
 
 Nothing, unless the sandbox is `"danger-full-access"`:
@@ -226,8 +253,8 @@ Nothing, unless the sandbox is `"danger-full-access"`:
   marked it: Codex can only take that back by ignoring both.
 - **Rules** (`~/.codex/rules/*.rules`, which Codex also writes when a person
   chooses to always allow a command) can't be overridden. If there are any, the
-  session doesn't start. Remove them, or set `CODEX_HOME` in `env` to a directory that
-  holds only the login.
+  session doesn't start, and the error names them. Remove them, or set `CODEX_HOME`
+  in `env` to a directory that holds only the login.
 
 If Codex can't be held to the policy, `startSession` fails with the kind
 `unsafe_configuration`.
