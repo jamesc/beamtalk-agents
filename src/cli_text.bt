@@ -6,6 +6,32 @@
 /// `replaceAllRegex:with:` raise on, so its output goes through here first.
 Object subclass: CliText
 
+  /// The JSON value on a line, or why it can't be read. `Json parse:` refuses a
+  /// lone surrogate escape, which a CLI can write, so a line it refuses is tried
+  /// once more with each of those replaced.
+  class json: line :: Binary -> Result(Dynamic, Dynamic) =>
+    text := self valid: line
+    (self parse: text) match: [
+      Result ok: value -> (Result ok: value);
+      Result error: _ -> (self parse: (self withoutLoneSurrogates: text))
+    ]
+
+  class parse: text :: String -> Result(Dynamic, Dynamic) =>
+    [Json parse: text] on: Error do: [:e | Result error: e message]
+
+  /// `text` with each JSON escape of a lone surrogate (`\ud800` and the like)
+  /// replaced by the escape of U+FFFD. One pass, left to right: an escaped
+  /// backslash and a high and low pair are stepped over (`(*SKIP)(*FAIL)`).
+  class withoutLoneSurrogates: text :: String -> String =>
+    text
+      replaceAllRegex: "(?:\\\\\\\\|\\\\u[dD][89abAB][0-9a-fA-F]\{2}\\\\u[dD][c-fC-F][0-9a-fA-F]\{2})(*SKIP)(*FAIL)"
+        ++ "|\\\\u[dD][89a-fA-F][0-9a-fA-F]\{2}"
+      with: "\\\\ufffd"
+
+  /// Whether `line` is meant to be a JSON object. A CLI prints other lines too.
+  class isObjectLine: line :: Binary -> Boolean =>
+    (self valid: line) matchesRegex: "^\\s*\\\{"
+
   /// `bytes` with each byte that is not part of a UTF-8 character replaced by
   /// U+FFFD (a character cut off at the end by a single one).
   class valid: bytes :: Binary -> String =>

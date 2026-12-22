@@ -26,6 +26,8 @@ type TurnResult = Result(Dictionary, AgentError)
 ///   turn metadata (title is advisory; backends may ignore it).
 /// - `streamStep` reads the next event: nil means no terminal event yet
 ///   (call again); a Result ends the turn.
+/// - `turnTimeout` is the error for a caller that gives up on the turn. Its
+///   `detail` says how many lines from the CLI could not be read, if any.
 /// - `sessionResult` is deliberately NOT part of this protocol (adding it
 ///   would break structural conformance of existing third-party backends):
 ///   see `SessionReporting`.

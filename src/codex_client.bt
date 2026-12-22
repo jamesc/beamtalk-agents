@@ -50,6 +50,8 @@ typed Actor subclass: CodexClient
   state: turnMessage :: String | Nil = nil
   /// The message the last turn ended with, once it has completed.
   state: lastMessage :: String | Nil = nil
+  /// Lines of the turn that is running that should have been JSON and weren't read.
+  state: unreadLines :: Integer = 0
 
   class secretState -> List(Symbol) =>
     #(#env, #mcpServers, #turnMessage, #lastMessage)
@@ -59,7 +61,7 @@ typed Actor subclass: CodexClient
     #(
       #settings, #startSession, #handleStreamMessage:, #streamStep, #readResponse:timeout:,
       #emitEvent:, #sendJson:, #sendRequest:params:, #nextRequest:params:, #startRequest:params:,
-      #secrets, #writeAtStart:, #sendNotification:params:
+      #secrets, #writeAtStart:, #sendNotification:params:, #noteUnread:
     )
 
   /// Spawns a new CodexClient actor bound to the given workspace directory.
@@ -161,8 +163,7 @@ typed Actor subclass: CodexClient
   /// valid JSON that is not an object (`null`, a number, string or array)
   /// answer nil: callers skip the line, as for any non-JSON line.
   class decodeObject: line :: Binary -> Dictionary | Nil =>
-    parsed := [Json parse: (CliText valid: line)] on: Error do: [:e | Result error: e message]
-    parsed
+    (CliText json: line)
       ifOk: [:value |
         value match: [
           d :: Dictionary -> d;
@@ -389,6 +390,19 @@ typed Actor subclass: CodexClient
     Logger debug: "codex >> " ++ method ++ " (notification)"
     self sendJson: msg
 
+  /// Counts a dropped line that was meant to be a JSON object. The turn's first
+  /// is warned about; only the size of a line is logged.
+  noteUnread: line :: Binary -> Nil =>
+    (CliText isObjectLine: line) ifFalse: [
+      Logger debug: (LogSafe line: "codex non-JSON line, skipping" bytes: line)
+      ^nil
+    ]
+    self.unreadLines := self.unreadLines + 1
+    self.unreadLines =:= 1
+      ifTrue: [Logger warn: (LogSafe line: "codex could not read a line, dropping it" bytes: line)]
+      ifFalse: [Logger debug: (LogSafe line: "codex dropped another line" bytes: line)]
+    nil
+
   // --- Response reading (no state mutation, self-recursion is safe) ---
   readResponse: expectedId :: Integer
       timeout: timeoutMs :: Integer -> Result(Dictionary, CodexError) =>
@@ -416,7 +430,7 @@ typed Actor subclass: CodexClient
     parsedMsg := CodexClient decodeObject: line
     Logger debug: "codex << " ++ (CodexClient logLine: line message: parsedMsg)
     parsedMsg isNil ifTrue: [
-      Logger debug: "codex non-object line, skipping"
+      self noteUnread: line
       ^self readUntilResponse: expectedId deadline: deadline
     ]
     #{?"id" => msgId, ?"method" => method} := parsedMsg
@@ -564,7 +578,7 @@ typed Actor subclass: CodexClient
   // --- Turn management ---
 
   /// Timeout error in this backend's taxonomy (AgentBackend seam).
-  turnTimeout -> AgentError => CodexError turnTimeout
+  turnTimeout -> AgentError => CodexError turnTimeoutUnread: self.unreadLines
 
   /// Sends a turn/start request with the given prompt and waits for acknowledgement.
   startTurn: threadId :: String
@@ -577,6 +591,7 @@ typed Actor subclass: CodexClient
     // Before the request: the turn's messages may come before its answer.
     self.turnMessage := nil
     self.lastMessage := nil
+    self.unreadLines := 0
     turnId := self
       sendRequest: "turn/start"
       params: (CodexClient
@@ -618,7 +633,7 @@ typed Actor subclass: CodexClient
     msg := CodexClient decodeObject: line
     Logger debug: "codex << " ++ (CodexClient logLine: line message: msg)
     msg isNil ifTrue: [
-      Logger debug: "codex non-object line, skipping"
+      self noteUnread: line
       ^nil
     ]
     self handleStreamMessage: msg

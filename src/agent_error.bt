@@ -26,6 +26,13 @@ typed Value subclass: AgentError
   class exitDetail: exitCode :: Integer reason: reason :: String | Nil -> String =>
     reason isNil ifTrue: ["exit code {exitCode}"] ifFalse: ["exit code {exitCode}, {reason}"]
 
+  /// The details of a turn-limit error: how many of the turn's lines from the CLI
+  /// could not be read, or nil for none.
+  class unreadDetail: count :: Integer -> String | Nil =>
+    count =:= 0 ifTrue: [^nil]
+    lines := count =:= 1 ifTrue: ["line"] ifFalse: ["lines"]
+    "{count} {lines} from the CLI could not be read"
+
   /// This error, holding `text` (nil for none) as what the CLI wrote to stderr.
   withStderr: text :: String | Nil -> Self =>
     text isNil ifTrue: [self] ifFalse: [self withStderrBlock: [text]]
