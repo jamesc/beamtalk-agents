@@ -6,7 +6,30 @@
 /// reported (`{"input", "output", "total"}`; Codex: the thread total, Claude: the
 /// last `result` message's usage), and a reference to the transcript
 /// (a file path, or nil when the backend exposes none).
+///
+/// `text` answers the message the latest turn ended with (Claude: the `result`
+/// of the turn; Codex: its last `agentMessage`): nil until a turn has
+/// completed, and nil if that turn failed or said nothing. It is given whole.
+/// It is agent output, which may hold secrets, so it is kept in a block, which
+/// prints as an opaque function wherever the result is printed. Don't log it.
+/// No two blocks are equal, so neither are two results that hold such a text.
 typed Value subclass: SessionResult
   field: sessionId :: String | Nil = nil
   field: usage :: Dictionary = #{"input" => 0, "output" => 0, "total" => 0}
   field: transcript :: String | Nil = nil
+  field: textBlock :: Block(String) | Nil = nil
+
+  /// A result without a text.
+  class sessionId: sessionId :: String | Nil
+      usage: usage :: Dictionary
+      transcript: transcript :: String | Nil -> SessionResult =>
+    self new: #{#sessionId => sessionId, #usage => usage, #transcript => transcript}
+
+  /// This result, holding `text` (nil for none) as what the agent said.
+  withText: text :: String | Nil -> Self =>
+    text isNil ifTrue: [self withTextBlock: nil] ifFalse: [self withTextBlock: [text]]
+
+  /// What the agent said at the end of the latest turn, or nil.
+  text -> String | Nil =>
+    self.textBlock ifNotNil: [:block | ^block value]
+    nil
