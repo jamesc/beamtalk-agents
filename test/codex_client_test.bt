@@ -74,7 +74,8 @@ TestCase subclass: CodexClientTest
       #reasoning => nil,
       #systemPrompt => nil,
       #mcpServers => #{},
-      #env => #{}
+      #env => #{},
+      #cleanEnv => false
     }
     self
       assert: (CodexClient settingsFrom: #{})

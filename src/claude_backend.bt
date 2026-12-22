@@ -52,7 +52,9 @@
 /// "resumeSessionId"; plus the per-session options of SessionOptions:
 /// "model" (`--model`), "reasoning" (`--effort`), "systemPrompt"
 /// (`--append-system-prompt`), "mcpServers" (`--mcp-config`) and "env"
-/// (extra subprocess environment, set on the spawned process, never in argv).
+/// (extra subprocess environment, set on the spawned process, never in argv)
+/// and "cleanEnv" ("env" is then the whole environment; see SessionOptions).
+/// The CLI is started directly, with no shell, so no profile is read on the way.
 ///
 /// Secrets: `env`, `mcpServers` and the agent's last message are redacted from
 /// the actor's status and crash reports; the MCP configuration reaches the CLI as a private file,
@@ -74,6 +76,7 @@ typed Actor subclass: ClaudeBackend
   state: systemPrompt :: String | Nil = nil
   state: mcpServers :: Dictionary = #{}
   state: env :: Dictionary = #{}
+  state: cleanEnv :: Boolean = false
   state: mcpConfigPath :: String | Nil = nil
   state: usage :: Dictionary = #{"input" => 0, "output" => 0, "total" => 0}
   state: sessionUsage :: Dictionary | Nil = nil
@@ -118,7 +121,8 @@ typed Actor subclass: ClaudeBackend
       ?"reasoning" => reasoning,
       ?"systemPrompt" => systemPrompt,
       ?"mcpServers" => mcpServers,
-      ?"env" => env
+      ?"env" => env,
+      ?"cleanEnv" => cleanEnv
     } := config
     #{
       #command => (command ifNil: ["claude"]),
@@ -131,7 +135,8 @@ typed Actor subclass: ClaudeBackend
       #reasoning => reasoning,
       #systemPrompt => systemPrompt,
       #mcpServers => (mcpServers ifNil: [#{}]),
-      #env => (env ifNil: [#{}])
+      #env => (env ifNil: [#{}]),
+      #cleanEnv => (cleanEnv ifNil: [false])
     }
 
   // --- Launch ---
@@ -305,15 +310,40 @@ typed Actor subclass: ClaudeBackend
   class transcriptPath: sessionId :: String
       workspace: workspace :: String
       env: env :: Dictionary -> String =>
-    configDir := (env at: "CLAUDE_CONFIG_DIR" ifAbsent: [Erlang os getenv: "CLAUDE_CONFIG_DIR"]
+    configDir := (env at: "CLAUDE_CONFIG_DIR" ifAbsent: [System getEnv: "CLAUDE_CONFIG_DIR"]
     ) match: [
       d :: String -> d;
-      _ -> ((env at: "HOME" ifAbsent: [Erlang os getenv: "HOME"]) match: [
+      _ -> ((env at: "HOME" ifAbsent: [System getEnv: "HOME"]) match: [
         h :: String -> (h ++ "/.claude");
         _ -> ".claude"
       ]
       )
     ]
+    self transcriptPath: sessionId workspace: workspace configDir: configDir
+
+  /// As above, for a CLI started with `env` as its whole environment: this
+  /// node's variables say nothing about it. Nil if `env` names no home, as the
+  /// CLI then takes the user's from the system.
+  class cleanTranscriptPath: sessionId :: String
+      workspace: workspace :: String
+      env: env :: Dictionary -> String | Nil =>
+    homeName := System osFamily =:= "win32" ifTrue: ["USERPROFILE"] ifFalse: ["HOME"]
+    configDir := env
+      at: "CLAUDE_CONFIG_DIR"
+      ifAbsent: [
+        (env at: homeName ifAbsent: [nil]) match: [
+          h :: String -> (h ++ "/.claude");
+          _ -> nil
+        ]
+      ]
+    configDir match: [
+      d :: String -> (self transcriptPath: sessionId workspace: workspace configDir: d);
+      _ -> nil
+    ]
+
+  class transcriptPath: sessionId :: String
+      workspace: workspace :: String
+      configDir: configDir :: String -> String =>
     encoded := (workspace replaceAll: "/" with: "-") replaceAll: "." with: "-"
     configDir ++ "/projects/" ++ encoded ++ "/" ++ sessionId ++ ".jsonl"
 
@@ -397,7 +427,7 @@ typed Actor subclass: ClaudeBackend
     ]
 
   /// Opens the `claude` subprocess and sets self.proc.
-  launch -> Result(Nil, ClaudeError) =>
+  launch -> Result(Nil, AgentError) =>
     self removeMcpConfig
     self.mcpServers isEmpty ifFalse: [
       written := PrivateFile write: (Json generate: #{"mcpServers" => self.mcpServers})
@@ -418,20 +448,19 @@ typed Actor subclass: ClaudeBackend
         "mcpConfigPath" => self.mcpConfigPath
       }
       resumeSessionId: self.resumeSessionId
-    procResult := [Subprocess open: self.command args: args env: self.env dir: self.workspacePath]
-      on: Error
-      do: [:e |
-        // The message is not logged: it may repeat the arguments or environment.
-        Logger error: "claude launch failed"
-        self removeMcpConfig
-        ^Result error: (ClaudeError notFound: e message)
-      ]
-    procResult isError ifTrue: [
-      Logger error: "claude launch error"
+    opened := CliProcess
+      open: self.command
+      args: args
+      env: self.env
+      cleanEnv: self.cleanEnv
+      dir: self.workspacePath
+      errorClass: ClaudeError
+    opened isError ifTrue: [
+      Logger error: "claude launch failed"
       self removeMcpConfig
-      ^Result error: (ClaudeError notFound: procResult error displayString)
+      ^Result error: opened error
     ]
-    self.proc := procResult unwrap
+    self.proc := opened unwrap
     Logger info: "claude process launched"
     Result ok: nil
 
@@ -660,7 +689,7 @@ typed Actor subclass: ClaudeBackend
   /// The secret values this session holds.
   secrets -> List =>
     ErrorText
-      secretsIn: self.env
+      secretsIn: (CliProcess secretsOf: self.env cleanEnv: self.cleanEnv)
       mcpServers: self.mcpServers
       inherited: #("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
 
@@ -809,14 +838,20 @@ typed Actor subclass: ClaudeBackend
   /// running totals in `sessionUsage`.
   sessionResult -> SessionResult =>
     transcript := self.sessionId match: [
-      sid :: String ->
-        (ClaudeBackend transcriptPath: sid workspace: self.workspacePath env: self.env);
+      sid :: String -> (self transcriptPathOf: sid);
       _ -> nil
     ]
     result := SessionResult sessionId: self.sessionId usage: self.usage transcript: transcript
     result withText: self.lastMessage
       |> withUsageScope: ClaudeBackend usageScope
       |> withSessionUsage: self.sessionUsage
+
+  transcriptPathOf: sessionId :: String -> String | Nil =>
+    self.cleanEnv
+      ifTrue: [
+        ClaudeBackend cleanTranscriptPath: sessionId workspace: self.workspacePath env: self.env
+      ]
+      ifFalse: [ClaudeBackend transcriptPath: sessionId workspace: self.workspacePath env: self.env]
 
   // --- Subprocess lifecycle ---
 

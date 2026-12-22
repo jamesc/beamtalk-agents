@@ -1,0 +1,186 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// `cleanEnv`: the CLI gets the session's `env` and nothing of this node's. The
+// stand-in CLI writes the environment it was started with to env.txt.
+
+TestCase subclass: CleanEnvTest
+
+  tearDown =>
+    System unsetEnv: "AGENTS_TEST_MARKER"
+    self
+
+  testOptionsAddCleanEnvOnlyWhenSet =>
+    self
+      assert: ((SessionOptions new applyTo: #{}) includesKey: "cleanEnv")
+      equals: false
+    self
+      assert: ((SessionOptions new withCleanEnv: true) applyTo: #{})
+      equals: #{"cleanEnv" => true}
+
+  testConfigReadsCleanEnv =>
+    self assert: ((ClaudeBackend settingsFrom: #{"cleanEnv" => true}) at: #cleanEnv) equals: true
+    self assert: ((CodexClient settingsFrom: #{"cleanEnv" => nil}) at: #cleanEnv) equals: false
+
+  testClaudeInheritsTheMarkerWithoutCleanEnv =>
+    seen := self claudeEnvironment: false
+    self assert: (seen includesSubstring: "AGENTS_TEST_MARKER=PLANTED_MARKER")
+    self assert: (seen includesSubstring: "AGENTS_TEST_GIVEN=given")
+
+  testClaudeSeesOnlyTheGivenEnvironmentWithCleanEnv =>
+    seen := self claudeEnvironment: true
+    self assert: (seen includesSubstring: "PLANTED_MARKER") equals: false
+    self assert: (seen includesSubstring: "AGENTS_TEST_GIVEN=given")
+
+  testCodexInheritsTheMarkerWithoutCleanEnv =>
+    seen := self codexEnvironment: false
+    self assert: (seen includesSubstring: "AGENTS_TEST_MARKER=PLANTED_MARKER")
+    self assert: (seen includesSubstring: "AGENTS_TEST_GIVEN=given")
+
+  testCodexSeesOnlyTheGivenEnvironmentWithCleanEnv =>
+    seen := self codexEnvironment: true
+    self assert: (seen includesSubstring: "PLANTED_MARKER") equals: false
+    self assert: (seen includesSubstring: "AGENTS_TEST_GIVEN=given")
+
+  // A login shell reads `$HOME/.bash_profile`, which can set secrets again.
+  testCodexReadsTheProfileWithoutCleanEnv =>
+    System osFamily =:= "win32" ifTrue: [^self]
+    seen := self codexEnvironmentWithProfile: false
+    self assert: (seen includesSubstring: "AGENTS_TEST_PROFILE=PLANTED_PROFILE")
+
+  testCodexReadsNoProfileWithCleanEnv =>
+    System osFamily =:= "win32" ifTrue: [^self]
+    seen := self codexEnvironmentWithProfile: true
+    self assert: (seen includesSubstring: "PLANTED_PROFILE") equals: false
+
+  testShellArgsReadNoProfileWithCleanEnv =>
+    args := CodexClient shellArgs: "c" cleanEnv: true
+    expected := System osFamily =:= "win32"
+      ifTrue: [#("/d", "/c", "c")]
+      ifFalse: [#("--norc", "--noprofile", "-c", "c")]
+    self assert: args equals: expected
+
+  testClaudeWithoutPathIsRefused =>
+    dir := self dir: "claude-no-path"
+    command := FakeClaude in: dir script: #{}
+    backend := ClaudeBackend
+      start: dir
+      config: #{"command" => command, "cleanEnv" => true, "env" => (self basics removeKey: "PATH")}
+      onEvent: nil
+    error := backend startSession error
+    backend stop
+    self assert: error kind equals: "invalid_environment"
+    self assert: error displayString equals: (self noPathMessage: "ClaudeError")
+    self assert: (File exists: dir ++ "/env.txt") equals: false
+
+  testCodexWithoutPathIsRefused =>
+    dir := self dir: "codex-no-path"
+    command := FakeClaude in: dir script: #{#exit => 1}
+    client := CodexClient
+      start: dir
+      config: #{"command" => command, "cleanEnv" => true, "env" => #{"PATH" => ""}}
+      onEvent: nil
+    error := client startSession error
+    client stop
+    self assert: error kind equals: "invalid_environment"
+    self assert: error displayString equals: (self noPathMessage: "CodexError")
+    self assert: (File exists: dir ++ "/env.txt") equals: false
+
+  testTranscriptPathIgnoresThisNodeWithCleanEnv =>
+    self
+      assert: (ClaudeBackend cleanTranscriptPath: "s" workspace: "/w" env: #{})
+      equals: nil
+    self
+      assert: (ClaudeBackend
+        cleanTranscriptPath: "s"
+        workspace: "/w.x"
+        env: #{"CLAUDE_CONFIG_DIR" => "/c"}
+      )
+      equals: "/c/projects/-w-x/s.jsonl"
+    home := System osFamily =:= "win32" ifTrue: ["USERPROFILE"] ifFalse: ["HOME"]
+    self
+      assert: (ClaudeBackend cleanTranscriptPath: "s" workspace: "/w" env: (#{} at: home put: "/h"))
+      equals: "/h/.claude/projects/-w/s.jsonl"
+
+  testBasicVariablesAreNotRedactedWithCleanEnv =>
+    env := #{"HOME" => "/home/someone", "API_KEY" => "PLANTED_KEY"}
+    self assert: (CliProcess secretsOf: env cleanEnv: true) equals: #{"API_KEY" => "PLANTED_KEY"}
+    self assert: (CliProcess secretsOf: env cleanEnv: false) equals: env
+
+  testStartupErrorKeepsTheHomeDirectoryReadable =>
+    dir := self dir: "readable"
+    command := FakeClaude in: dir script: #{#stderr => #("no /tmp/nowhere here"), #exit => 1}
+    env := self basics at: "TMPDIR" put: "/tmp"
+    backend := ClaudeBackend
+      start: dir
+      config: #{"command" => command, "cleanEnv" => true, "env" => env}
+      onEvent: nil
+    error := backend startSession error
+    backend stop
+    self assert: error stderr equals: "no /tmp/nowhere here"
+
+  // --- helpers ---
+
+  /// What the stand-ins need to run at all, taken from this node.
+  basics -> Dictionary =>
+    #(
+      "PATH", "HOME", "SystemRoot", "ComSpec", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "HOMEDRIVE",
+      "HOMEPATH", "APPDATA", "LOCALAPPDATA"
+    )
+      inject: #{}
+      into: [:env :: Dictionary :name :: String |
+        (System getEnv: name) match: [
+          value :: String -> env at: name put: value;
+          _ -> env
+        ]
+      ]
+
+  given -> Dictionary => self basics at: "AGENTS_TEST_GIVEN" put: "given"
+
+  claudeEnvironment: cleanEnv :: Boolean -> String =>
+    System setEnv: "AGENTS_TEST_MARKER" value: "PLANTED_MARKER"
+    dir := self dir: "claude-{cleanEnv}"
+    command := FakeClaude in: dir script: #{}
+    backend := ClaudeBackend
+      start: dir
+      config: #{"command" => command, "cleanEnv" => cleanEnv, "env" => self given}
+      onEvent: nil
+    started := backend startSession
+    self assert: started isOk
+    backend stop
+    (File readAll: dir ++ "/env.txt") unwrap
+
+  codexEnvironment: cleanEnv :: Boolean -> String =>
+    System setEnv: "AGENTS_TEST_MARKER" value: "PLANTED_MARKER"
+    self codexEnvironment: cleanEnv env: self given dir: (self dir: "codex-{cleanEnv}")
+
+  codexEnvironmentWithProfile: cleanEnv :: Boolean -> String =>
+    dir := self dir: "profile-{cleanEnv}"
+    home := self dir: "profile-home-{cleanEnv}"
+    File deleteAll: home
+    (File mkdirAll: home) unwrap
+    // `/etc/profile` may reset PATH, so the profile puts it back.
+    (File
+      writeAll: home ++ "/.bash_profile"
+      contents: "export AGENTS_TEST_PROFILE=PLANTED_PROFILE\nexport PATH='"
+        ++ (System getEnv: "PATH" default: "") ++ "'\n"
+    ) unwrap
+    self codexEnvironment: cleanEnv env: (self given at: "HOME" put: home) dir: dir
+
+  codexEnvironment: cleanEnv :: Boolean env: env :: Dictionary dir: dir :: String -> String =>
+    // The stand-in records its environment and exits, which fails the start.
+    command := FakeClaude in: dir script: #{#exit => 1}
+    client := CodexClient
+      start: dir
+      config: #{"command" => command, "cleanEnv" => cleanEnv, "env" => env}
+      onEvent: nil
+    self assert: client startSession isError
+    client stop
+    (File readAll: dir ++ "/env.txt") unwrap
+
+  noPathMessage: errorClass :: String -> String =>
+    errorClass
+      ++ "(invalid_environment): cleanEnv is set and env has no PATH: a clean environment inherits none, so pass one in env"
+
+  dir: name :: String -> String =>
+    (File absolutePath: "target/bt-test-tmp/clean-env-{name}") unwrap

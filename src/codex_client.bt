@@ -23,8 +23,13 @@
 /// "command" (default "codex app-server"), "readTimeoutMs" (default
 /// 5000), "resumeSessionId", plus the per-session options of SessionOptions: "model",
 /// "reasoning" (turn `effort`), "systemPrompt" (`developerInstructions`),
-/// "mcpServers" (`config.mcp_servers`) and "env" (set on the
-/// app-server process, never put on its command line).
+/// "mcpServers" (`config.mcp_servers`), "env" (set on the
+/// app-server process, never put on its command line) and "cleanEnv" ("env" is
+/// then the whole environment; see SessionOptions).
+///
+/// The command line is run by a shell: a login `bash`, or with "cleanEnv" one
+/// that reads no profile or rc file (`cmd /d` on Windows, without AutoRun), as
+/// those could bring back what was left out.
 ///
 /// Secrets: `env`, `mcpServers` and the agent's messages are redacted from the
 /// actor's status and crash reports, and neither agent output nor the configured command line is
@@ -42,6 +47,7 @@ typed Actor subclass: CodexClient
   state: systemPrompt :: String | Nil = nil
   state: mcpServers :: Dictionary = #{}
   state: env :: Dictionary = #{}
+  state: cleanEnv :: Boolean = false
   state: threadId :: String | Nil = nil
   state: transcript :: String | Nil = nil
   state: usage :: Dictionary = #{"input" => 0, "output" => 0, "total" => 0}
@@ -90,7 +96,8 @@ typed Actor subclass: CodexClient
       ?"reasoning" => reasoning,
       ?"systemPrompt" => systemPrompt,
       ?"mcpServers" => mcpServers,
-      ?"env" => env
+      ?"env" => env,
+      ?"cleanEnv" => cleanEnv
     } := config
     #{
       #command => (command ifNil: ["codex app-server"]),
@@ -100,7 +107,8 @@ typed Actor subclass: CodexClient
       #reasoning => reasoning,
       #systemPrompt => systemPrompt,
       #mcpServers => (mcpServers ifNil: [#{}]),
-      #env => (env ifNil: [#{}])
+      #env => (env ifNil: [#{}]),
+      #cleanEnv => (cleanEnv ifNil: [false])
     }
 
   /// `thread/start` params for a workspace and the per-session options.
@@ -296,15 +304,19 @@ typed Actor subclass: CodexClient
   // --- Subprocess launch ---
 
   /// The shell that runs the configured command line: `cmd` on Windows,
-  /// a login `bash` elsewhere.
+  /// `bash` elsewhere.
   class shellProgram -> String =>
     {family, _} := Erlang os type
     family =:= #win32 ifTrue: ["cmd"] ifFalse: ["/bin/bash"]
 
-  /// Arguments that make `shellProgram` run `command`.
-  class shellArgs: command :: String -> List(String) =>
-    {family, _} := Erlang os type
-    family =:= #win32 ifTrue: [#("/c", command)] ifFalse: [#("-lc", command)]
+  /// Arguments that make `shellProgram` run `command`, as a login shell unless
+  /// the environment is to be a clean one.
+  class shellArgs: command :: String cleanEnv: cleanEnv :: Boolean -> List(String) =>
+    System osFamily =:= "win32"
+      ifTrue: [cleanEnv ifTrue: [#("/d", "/c", command)] ifFalse: [#("/c", command)]]
+      ifFalse: [
+        cleanEnv ifTrue: [#("--norc", "--noprofile", "-c", command)] ifFalse: [#("-lc", command)]
+      ]
 
   /// `result.thread` of a response; missing or null reads as `{}`.
   class threadOf: response :: Dictionary -> Dictionary =>
@@ -346,25 +358,19 @@ typed Actor subclass: CodexClient
     nil
 
   /// Opens the codex subprocess and sets self.proc.
-  launch -> Result(Nil, CodexError) =>
-    procResult := [
-      Subprocess
-        open: CodexClient shellProgram
-        args: (CodexClient shellArgs: self.command)
-        env: self.env
-        dir: self.workspacePath
+  launch -> Result(Nil, AgentError) =>
+    opened := CliProcess
+      open: CodexClient shellProgram
+      args: (CodexClient shellArgs: self.command cleanEnv: self.cleanEnv)
+      env: self.env
+      cleanEnv: self.cleanEnv
+      dir: self.workspacePath
+      errorClass: CodexError
+    opened isError ifTrue: [
+      Logger error: "codex launch failed"
+      ^Result error: opened error
     ]
-      on: Error
-      do: [:e |
-        // The message is not logged: it may repeat the arguments or environment.
-        Logger error: "codex launch failed"
-        ^Result error: (CodexError notFound: e message)
-      ]
-    procResult isError ifTrue: [
-      Logger error: "codex launch error"
-      ^Result error: (CodexError notFound: procResult error displayString)
-    ]
-    self.proc := procResult unwrap
+    self.proc := opened unwrap
     Logger info: "codex process launched"
     Result ok: nil
 
@@ -465,7 +471,7 @@ typed Actor subclass: CodexClient
   /// The secret values this session holds.
   secrets -> List =>
     ErrorText
-      secretsIn: self.env
+      secretsIn: (CliProcess secretsOf: self.env cleanEnv: self.cleanEnv)
       mcpServers: self.mcpServers
       inherited: #("OPENAI_API_KEY", "CODEX_API_KEY")
 
