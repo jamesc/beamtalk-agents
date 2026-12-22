@@ -76,6 +76,7 @@ typed Actor subclass: ClaudeBackend
   state: env :: Dictionary = #{}
   state: mcpConfigPath :: String | Nil = nil
   state: usage :: Dictionary = #{"input" => 0, "output" => 0, "total" => 0}
+  state: sessionUsage :: Dictionary | Nil = nil
 
   state: lastMessage :: String | Nil = nil
 
@@ -223,6 +224,9 @@ typed Actor subclass: ClaudeBackend
   /// Extracts token usage counters from a stream message, or nil.
   /// Carried on `result` (and `assistant`) messages as
   /// `{"input_tokens", "output_tokens"}`; `total` is their sum.
+  /// `system` messages on a subagent's progress have a `usage` with
+  /// `total_tokens` but neither of those, which answers nil: its input and
+  /// output are not known, and are not zero.
   class extractUsage: msg :: Dictionary -> Dictionary | Nil =>
     direct := msg at: "usage" ifAbsent: [nil]
     usage := direct ifNil: [
@@ -232,9 +236,13 @@ typed Actor subclass: ClaudeBackend
       ]
     ]
     usage match: [
-      u :: Dictionary -> (self usageCounters: u);
+      u :: Dictionary -> ((self isTotalOnly: u) ifTrue: [nil] ifFalse: [self usageCounters: u]);
       _ -> nil
     ]
+
+  class isTotalOnly: usage :: Dictionary -> Boolean =>
+    (usage includesKey: "total_tokens")
+      and: [(usage includesKey: "input_tokens") not and: [(usage includesKey: "output_tokens") not]]
 
   /// `{input, output, total}` counters from a usage dictionary.
   class usageCounters: usage :: Dictionary -> Dictionary =>
@@ -244,6 +252,50 @@ typed Actor subclass: ClaudeBackend
     input := rawInput ifNil: [0]
     output := rawOutput ifNil: [0]
     #{"input" => input, "output" => output, "total" => (total ifNil: [input + output])}
+
+  /// What `sessionResult usage` covers: with prompts sent as a stream, the
+  /// `usage` of a `result` is that turn's alone
+  /// (https://code.claude.com/docs/en/agent-sdk/cost-tracking).
+  class usageScope -> AgentUsageScope => #turn
+
+  /// The session's running totals in a `result` message, summed over the models
+  /// of its `modelUsage`, or nil if it reports no tokens (a crashed turn can
+  /// send zeroes). Unlike `usage`, this has subagents and cached input.
+  class extractSessionUsage: msg :: Dictionary -> Dictionary | Nil =>
+    (msg at: "modelUsage" ifAbsent: [nil]) match: [
+      models :: Dictionary -> (self sessionCounters: models);
+      _ -> nil
+    ]
+
+  class sessionCounters: models :: Dictionary -> Dictionary | Nil =>
+    input := self sum: "inputTokens" over: models
+    output := self sum: "outputTokens" over: models
+    cacheRead := self sum: "cacheReadInputTokens" over: models
+    cacheCreation := self sum: "cacheCreationInputTokens" over: models
+    total := input + output + cacheRead + cacheCreation
+    total =:= 0 ifTrue: [^nil]
+    #{
+      "input" => input,
+      "output" => output,
+      "cacheRead" => cacheRead,
+      "cacheCreation" => cacheCreation,
+      "total" => total
+    }
+
+  /// The sum of one counter over the entries of `modelUsage`. An entry or a
+  /// counter that is missing, null or not an integer counts as zero.
+  class sum: key :: String over: models :: Dictionary -> Integer =>
+    models values
+      inject: 0
+      into: [:acc :: Integer :entry :: Object |
+        entry match: [
+          d :: Dictionary -> (d at: key ifAbsent: [nil]) match: [
+            n :: Integer -> acc + n;
+            _ -> acc
+          ];
+          _ -> acc
+        ]
+      ]
 
   // --- Session result ---
 
@@ -742,14 +794,19 @@ typed Actor subclass: ClaudeBackend
     ]
     nil
 
-  /// Records the usage a `result` message reports (the CLI's per-session
-  /// totals), so `sessionResult` answers the latest figures.
+  /// Records what a `result` message reports, so `sessionResult` answers the
+  /// latest figures: `usage` is that turn's alone, `modelUsage` the session's
+  /// running totals.
   noteUsage: counters :: Dictionary | Nil from: msg :: Dictionary -> Nil =>
-    ((msg at: "type" ifAbsent: [nil]) =:= "result")
-      ifTrue: [counters isNil ifFalse: [self.usage := counters]]
+    (msg at: "type" ifAbsent: [nil]) =:= "result" ifFalse: [^nil]
+    counters isNil ifFalse: [self.usage := counters]
+    totals := ClaudeBackend extractSessionUsage: msg
+    totals isNil ifFalse: [self.sessionUsage := totals]
     nil
 
-  /// Backend-neutral summary of the session so far (AgentBackend seam).
+  /// Backend-neutral summary (AgentBackend seam): the session's id and
+  /// transcript, the latest turn's `usage` and message, and the session's
+  /// running totals in `sessionUsage`.
   sessionResult -> SessionResult =>
     transcript := self.sessionId match: [
       sid :: String ->
@@ -758,6 +815,8 @@ typed Actor subclass: ClaudeBackend
     ]
     result := SessionResult sessionId: self.sessionId usage: self.usage transcript: transcript
     result withText: self.lastMessage
+      |> withUsageScope: ClaudeBackend usageScope
+      |> withSessionUsage: self.sessionUsage
 
   // --- Subprocess lifecycle ---
 
