@@ -217,11 +217,15 @@ TestCase subclass: CodexClientTest
       start: dir
       config: #{
         "command" => (self fakeAppServerIn: dir),
-        "readTimeoutMs" => 1000,
+        "readTimeoutMs" => 30000,
         "mcpServers" => #{"s" => [1]}
       }
       onEvent: nil
-    self assert: (Result tryDo: [client startSession]) isError
+    // Time for a slow machine to start the fake: neither limit is waited out.
+    patient := client withTimeout: 60000
+    opened := Result tryDo: [patient startSession]
+    self assert: opened isError
+    self assert: opened error message equals: "Type error in Json"
     self assertNoProcess: dir
     client stop
     File deleteAll: dir

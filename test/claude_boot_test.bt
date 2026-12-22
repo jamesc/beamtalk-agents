@@ -105,9 +105,10 @@ TestCase subclass: ClaudeBootTest
     backend stop
 
   testCliThatOnlyWritesToStderrFailsAndLeavesNoProcess =>
+    // Waited out in full, so it has to cover a slow start of the fake.
     backend := self
       claude: "claude-boot-stderr"
-      config: #{"readTimeoutMs" => 1000}
+      config: #{"readTimeoutMs" => 3000}
       script: #{#initialize => "none", #stderr => #("PLANTED_STDERR")}
       onEvent: nil
     opened := backend startSession

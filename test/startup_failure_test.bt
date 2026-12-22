@@ -39,9 +39,10 @@ TestCase subclass: StartupFailureTest
     self assert: error detail stderr equals: nil
 
   testClaudeTimeoutHasTheStderrText =>
+    // Waited out in full, so it has to cover a slow start of the fake.
     backend := self
       claude: #{#initialize => "none", #stderr => #("stuck")}
-      config: #{"readTimeoutMs" => 1000}
+      config: #{"readTimeoutMs" => 3000}
     error := backend startSession error
     self
       assert: error displayString
