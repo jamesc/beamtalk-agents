@@ -209,6 +209,42 @@ TestCase subclass: CodexClientTest
     client stop
     File deleteAll: dir
 
+  testRequestThatCannotBeEncodedIsNotTakenForAnExitedCodex =>
+    // Only a failed write may be ignored at the start. A block is not JSON, so
+    // `thread/start` can't be encoded: that is raised, not left to time out.
+    dir := (File absolutePath: "target/bt-test-tmp/codex-unencodable") unwrap
+    client := CodexClient
+      start: dir
+      config: #{
+        "command" => (self fakeAppServerIn: dir),
+        "readTimeoutMs" => 30000,
+        "mcpServers" => #{"s" => [1]}
+      }
+      onEvent: nil
+    // Time for a slow machine to start the fake: neither limit is waited out.
+    patient := client withTimeout: 60000
+    opened := Result tryDo: [patient startSession]
+    self assert: opened isError
+    self assert: opened error message equals: "Type error in Json"
+    self assertNoProcess: dir
+    client stop
+    File deleteAll: dir
+
+  /// Waits (bounded) until the fake app-server in `dir` is gone. Skipped on
+  /// Windows, which has no `ps`.
+  assertNoProcess: dir :: String =>
+    System osFamily =:= "win32" ifTrue: [^nil]
+    pid := (File readAll: dir ++ "/pid.txt") unwrap
+    // Prints the id while the process runs. This BEAM's own id shows that it works.
+    probe := "ps -o pid= -p "
+    self deny: (OS run: probe ++ System pid printString) isEmpty
+    tries := 0
+    [(OS run: probe ++ pid) isEmpty not] whileTrue: [
+      tries > 100 ifTrue: [self fail: "the fake app-server is still running"]
+      Erlang timer sleep: 50
+      tries := tries + 1
+    ]
+
   /// Writes a fake app-server into `dir` (created fresh): it records each stdin
   /// line in `stdin.txt`, then answers the request it holds. Answers the path to
   /// execute.
@@ -227,10 +263,11 @@ TestCase subclass: CodexClientTest
     File
       writeAll: dir ++ "/turn.json"
       contents: turn ++ "\n" ++ done ++ "\n"
-    source := "#!/usr/bin/env escript\n"
-      ++ "main(_) -> serve(filename:dirname(escript:script_name())).\n\n" ++ "serve(Dir) ->\n"
-      ++ "    case io:get_line('') of\n" ++ "        eof -> ok;\n" ++ "        \{error, _} -> ok;\n"
-      ++ "        Line ->\n"
+    source := "#!/usr/bin/env escript\n" ++ "main(_) ->\n"
+      ++ "    Dir = filename:dirname(escript:script_name()),\n"
+      ++ "    ok = file:write_file(filename:join(Dir, ""pid.txt""), os:getpid()),\n"
+      ++ "    serve(Dir).\n\n" ++ "serve(Dir) ->\n" ++ "    case io:get_line('') of\n"
+      ++ "        eof -> ok;\n" ++ "        \{error, _} -> ok;\n" ++ "        Line ->\n"
       ++ "            ok = file:write_file(filename:join(Dir, ""stdin.txt""), Line, [append]),\n"
       ++ "            answer(Dir, Line, [\{""initialize"", ""initialize.json""},\n"
       ++ "                \{""thread/start"", ""thread.json""}, \{""turn/start"", ""turn.json""}]),\n"

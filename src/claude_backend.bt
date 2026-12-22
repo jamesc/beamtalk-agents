@@ -81,7 +81,10 @@ typed Actor subclass: ClaudeBackend
 
   /// Messages that carry agent output.
   class secretSelectors -> List(Symbol) =>
-    #(#handleMessage:, #noteControlResponse:, #streamStep, #emitEvent:, #sendJson:)
+    #(
+      #handleMessage:, #noteControlResponse:, #startSession, #secrets, #streamStep, #emitEvent:,
+      #sendJson:
+    )
 
   /// Spawns a new ClaudeBackend actor bound to the given workspace directory.
   class start: workspacePath :: String
@@ -291,6 +294,20 @@ typed Actor subclass: ClaudeBackend
         or: [subtype =/= nil and: [subtype =/= "success"]]
     ]
 
+  /// The kind of failure `stderr` tells of (as worded by claude 2.1.354), in
+  /// our own words, so that it can be shown; nil if it isn't a known one.
+  class failureReason: stderr :: String | Nil -> String | Nil =>
+    (StderrTail does: stderr say: #("Invalid MCP configuration", "MCP config "))
+      ifTrue: [^"the MCP configuration was not accepted"]
+    (StderrTail does: stderr say: #("error: unknown option", "error: option '"))
+      ifTrue: [^"a command-line option was not accepted"]
+    (StderrTail
+      does: stderr
+      say: #("Not logged in", "Please run /login", "claude auth login", "Invalid API key")
+    )
+      ifTrue: [^"not signed in"]
+    nil
+
   /// True for the `result` of a `--resume` naming a session the CLI doesn't have.
   class isUnknownSession: msg :: Dictionary -> Boolean =>
     (msg at: "startup_failure_reason" ifAbsent: [nil]) =:= "resume_target_not_found"
@@ -369,7 +386,10 @@ typed Actor subclass: ClaudeBackend
     line := self.proc readLine: timeoutMs
     line isNil ifTrue: [
       exitCode := self.proc exitCode
-      exitCode isNil ifTrue: [^nil] ifFalse: [^Result error: (ClaudeError portExit: exitCode)]
+      exitCode isNil ifTrue: [^nil]
+      stderr := StderrTail of: self.proc secrets: self secrets
+      reason := ClaudeBackend failureReason: stderr
+      ^Result error: ((ClaudeError portExit: exitCode reason: reason) withStderr: stderr)
     ]
     parsed := [Json parse: line asStringUnchecked] on: Error do: [:e | Result error: e message]
     label := parsed match: [
@@ -464,19 +484,23 @@ typed Actor subclass: ClaudeBackend
     self bootedUnconfirmed
 
   /// The CLI printed no event in time (one that exited is reported by
-  /// `readEvent:`). If it wrote to stderr the start fails; the text may hold
-  /// secrets, so it is not repeated. Otherwise the CLI may just not know
+  /// `readEvent:`). If it wrote to stderr the start fails, and the error's
+  /// `stderr` has the text. Otherwise the CLI may just not know
   /// `initialize`: go on, and let the first turn show whether it works.
   /// A caller sees this only if its own call timeout (5 s by default, see
   /// `withTimeout:`) is longer than `readTimeoutMs`.
   bootTimedOut -> Result(Dictionary, ClaudeError) =>
-    (self.proc readStderrLine: 1) isNil ifTrue: [
+    stderr := StderrTail of: self.proc secrets: self secrets
+    stderr isNil ifTrue: [
       Logger warn: "claude printed nothing at boot, going on without a sign that it started"
       ^self bootedUnconfirmed
     ]
     Logger warn: "claude boot timeout"
     self stopProcess
-    Result error: (ClaudeError startupFailed: "boot" detail: (ClaudeError responseTimeout: "boot"))
+    Result error: (ClaudeError
+      startupFailed: "boot"
+      detail: ((ClaudeError responseTimeout: "boot") withStderr: stderr)
+    )
 
   /// The CLI has started, but hasn't named its session yet.
   bootedUnconfirmed -> Result(Dictionary, ClaudeError) =>
@@ -547,13 +571,17 @@ typed Actor subclass: ClaudeBackend
       ifTrue: [self turnFailed: msg subtype: subtype]
       ifFalse: [self turnCompleted: msg]
 
-  /// The error a failed `result` message stands for, with the session's secrets
-  /// removed from the CLI's text.
-  resultError: msg :: Dictionary -> ClaudeError =>
-    secrets := ErrorText
+  /// The secret values this session holds.
+  secrets -> List =>
+    ErrorText
       secretsIn: self.env
       mcpServers: self.mcpServers
       inherited: #("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+
+  /// The error a failed `result` message stands for, with the session's secrets
+  /// removed from the CLI's text.
+  resultError: msg :: Dictionary -> ClaudeError =>
+    secrets := self secrets
     text := ErrorText clean: (ClaudeBackend errorText: msg) secrets: secrets
     safe := msg
     (msg at: "result" ifAbsent: [nil]) match: [

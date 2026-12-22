@@ -17,5 +17,6 @@ just test
 ```
 
 Unit tests run everywhere. Integration tests need the real CLIs and skip
-without them: `codex` for `CodexClientIntegrationTest`, `claude` plus
-`ANTHROPIC_API_KEY` for `ClaudeBackendIntegrationTest`.
+without them: `codex` for `CodexClientIntegrationTest`, `claude` for
+`ClaudeBackendIntegrationTest` (its `testStartTurn` also needs
+`ANTHROPIC_API_KEY`).

@@ -22,7 +22,15 @@ typed AgentError subclass: ClaudeError
     self new: #{#kind => "mcp_config_failed", #detail => detail}
 
   class portExit: exitCode :: Integer -> ClaudeError =>
-    self new: #{#kind => "port_exit", #exitCode => exitCode}
+    self portExit: exitCode reason: nil
+
+  /// `reason` says what kind of failure it was, in this package's own words.
+  class portExit: exitCode :: Integer reason: reason :: String | Nil -> ClaudeError =>
+    self new: #{
+      #kind => "port_exit",
+      #exitCode => exitCode,
+      #detail => (self exitDetail: exitCode reason: reason)
+    }
 
   class startupFailed: step :: String detail: detail :: AgentError -> ClaudeError =>
     self new: #{#kind => "startup_failed", #step => step, #detail => detail}

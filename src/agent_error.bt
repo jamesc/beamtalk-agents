@@ -5,9 +5,34 @@
 /// values (CodexError, ClaudeError).
 /// Provides the common "ClassName(kind): detail" displayString so each
 /// subclass only needs to declare its own extra fields and factories.
+///
+/// `stderr` answers what a CLI that failed wrote to stderr. It may hold secrets
+/// the package can't recognise, so it is in no message, and it is kept in a
+/// block, which prints as an opaque function wherever the error is printed.
+/// Don't log it. No two blocks are equal, so neither are two errors that hold
+/// such a text.
 typed Value subclass: AgentError
   field: kind :: String = ""
   field: detail :: Printable | Nil = nil
+  field: stderrBlock :: Block(String) | Nil = nil
+
+  /// The error's details for a CLI that exited: the code, and the kind of
+  /// failure if it is known.
+  class exitDetail: exitCode :: Integer reason: reason :: String | Nil -> String =>
+    reason isNil ifTrue: ["exit code {exitCode}"] ifFalse: ["exit code {exitCode}, {reason}"]
+
+  /// This error, holding `text` (nil for none) as what the CLI wrote to stderr.
+  withStderr: text :: String | Nil -> Self =>
+    text isNil ifTrue: [self] ifFalse: [self withStderrBlock: [text]]
+
+  /// The last lines the CLI wrote to stderr, from this error or the one in its
+  /// `detail`; nil if there are none.
+  stderr -> String | Nil =>
+    self.stderrBlock ifNotNil: [:block | ^block value]
+    self.detail match: [
+      cause :: AgentError -> cause stderr;
+      _ -> nil
+    ]
 
   displayString -> String =>
     base := self class name displayString ++ "(" ++ self.kind ++ ")"
