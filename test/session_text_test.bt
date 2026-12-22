@@ -195,6 +195,9 @@ TestCase subclass: SessionTextTest
         Erlang file change_mode: dir ++ "/fake.es" mode: 493
         dir ++ "/fake.es"
       ]
-    client := CodexClient start: dir config: #{"command" => command} onEvent: nil
+    client := CodexClient
+      start: dir
+      config: #{"command" => command, "sandbox" => "danger-full-access"}
+      onEvent: nil
     self assert: client startSession isOk
     client

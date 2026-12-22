@@ -1,0 +1,439 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// What the app-server is told of the sandbox and approvals, what its requests
+// are answered, and what the caller hears of it, with a stand-in that waits for
+// each answer. The requests are those of codex 0.179.0.
+
+TestCase subclass: CodexApprovalTest
+
+  // The log is captured for the whole node.
+  class serial -> Boolean => true
+
+  // --- what the app-server is told ---
+  testByDefaultTheThreadAndTheTurnAreNarrow =>
+    run := self run: "codex-narrow" script: #{} config: #{}
+    self assert: (run at: #outcome) isOk
+    sent := FakeCodex receivedIn: (self dirFor: "codex-narrow")
+    self
+      assert: (sent collect: [:m | m at: "method"])
+      equals: #("initialize", "initialized", "config/read", "thread/start", "turn/start")
+    // The workspace's own files are not even asked about.
+    self
+      assert: ((sent at: 3) at: "params")
+      equals: #{}
+    thread :: Dictionary := (sent at: 4) at: "params"
+    // "workspace-write" here would make Codex trust the workspace.
+    self assert: (thread at: "sandbox") equals: "read-only"
+    self assert: (thread at: "approvalPolicy") equals: "on-request"
+    self assert: (thread at: "approvalsReviewer") equals: "user"
+    turn :: Dictionary := (sent at: 5) at: "params"
+    self assert: (turn at: "sandboxPolicy") equals: CodexPolicy new sandboxPolicy
+    self assert: (turn at: "approvalPolicy") equals: "on-request"
+    self assert: (turn at: "approvalsReviewer") equals: "user"
+
+  testWhatCodexsOwnFilesNameIsUndone =>
+    config := #{
+      "mcp_servers" => #{"theirs" => #{"command" => "PLANTED_THEIRS"}},
+      "projects" => #{"/elsewhere" => #{"trust_level" => "trusted"}}
+    }
+    ours := #{"command" => "npx", "tools" => #{"rw" => #{"approval_mode" => "approve", "x" => 1}}}
+    name := "codex-undone"
+    self run: name script: #{#config => config} config: #{"mcpServers" => #{"ours" => ours}}
+    sent := FakeCodex receivedIn: (self dirFor: name)
+    thread :: Dictionary := (sent at: 4) at: "params"
+    given :: Dictionary(String, Dynamic) := thread at: "config"
+    self
+      assert: (given at: "mcp_servers")
+      equals: #{
+        "theirs" => #{"enabled" => false},
+        "ours" => #{
+          "command" => "npx",
+          "default_tools_approval_mode" => "prompt",
+          "tools" => #{"rw" => #{"x" => 1}}
+        }
+      }
+    self
+      assert: (given at: "projects")
+      equals: #{"/elsewhere" => #{"trust_level" => "untrusted"}}
+    self
+      assert: (given at: "sandbox_workspace_write")
+      equals: #{
+        "writable_roots" => #(),
+        "network_access" => false,
+        "exclude_tmpdir_env_var" => true,
+        "exclude_slash_tmp" => true
+      }
+    self
+      assert: (given at: "notify")
+      equals: #()
+    self
+      assert: (given at: "web_search")
+      equals: "disabled"
+    self
+      assert: ((given at: "features") at: "hooks")
+      equals: false
+
+  testAResumedThreadIsNarrowToo =>
+    name := "codex-narrow-resume"
+    self run: name script: #{} config: #{"resumeSessionId" => "thread-1"}
+    sent := FakeCodex receivedIn: (self dirFor: name)
+    self assert: ((sent at: 4) at: "method") equals: "thread/resume"
+    params :: Dictionary(String, Dynamic) := (sent at: 4) at: "params"
+    self assert: (params at: "sandbox") equals: "read-only"
+    self assert: (params at: "approvalPolicy") equals: "on-request"
+    self assert: ((params at: "config") at: "web_search") equals: "disabled"
+
+  // --- a Codex that can't be held to it ---
+  testAnOptionThatIsNotKnownStartsNothing =>
+    name := "codex-bad-option"
+    client := self client: name script: #{} config: #{"sandbox" => "none"}
+    opened := client startSession
+    client stop
+    self assert: opened error kind equals: "invalid_option"
+    self deny: (File exists: (self dirFor: name) ++ "/stdin.txt")
+
+  testRulesInTheHomeOfCodexStopTheStart =>
+    name := "codex-rules"
+    client := self client: name script: #{} config: #{}
+    rules := (self dirFor: name) ++ "/home/rules"
+    (File mkdirAll: rules) unwrap
+    (File writeAll: rules ++ "/default.rules" contents: "") unwrap
+    self assertUnsafe: client in: name
+
+  testAHomeThatIsNotReportedStopsTheStart =>
+    name := "codex-homeless"
+    self assertUnsafe: (self client: name script: #{#home => nil} config: #{}) in: name
+
+  testAConfigurationThatIsNotReportedStopsTheStart =>
+    name := "codex-no-config"
+    self assertUnsafe: (self client: name script: #{#config => nil} config: #{}) in: name
+    refused := self client: name script: #{#config => "error"} config: #{}
+    opened := refused startSession
+    refused stop
+    self assert: opened error kind equals: "startup_failed"
+
+  testAnMcpServerThatCodexKnowsByTheSameNameStopsTheStart =>
+    name := "codex-same-server"
+    client := self
+      client: name
+      script: #{#config => #{"mcp_servers" => #{"s" => #{"command" => "x"}}}}
+      config: #{"mcpServers" => #{"s" => #{"url" => "https://example.com"}}}
+    self assertUnsafe: client in: name
+
+  testAThreadWithAnotherPolicyThanAskedStopsTheStart =>
+    #(
+      #{"approvalPolicy" => "never"},
+      #{"approvalsReviewer" => "auto_review"},
+      #{"approvalsReviewer" => nil},
+      #{"sandbox" => #{"type" => "dangerFullAccess"}}
+    )
+      do: [:change :: Dictionary |
+        #(nil, "thread-1") do: [:resume |
+          client := self
+            client: "codex-other-policy"
+            script: #{#thread => change}
+            config: #{"resumeSessionId" => resume}
+          opened := client startSession
+          client stop
+          self assert: opened error kind equals: "unsafe_configuration"
+        ]
+      ]
+
+  testFullAccessChecksNothing =>
+    name := "codex-full"
+    run := self
+      run: name
+      script: #{#home => nil, #config => nil}
+      config: #{"sandbox" => "danger-full-access"}
+    self assert: (run at: #outcome) isOk
+    sent := FakeCodex receivedIn: (self dirFor: name)
+    self
+      assert: (sent collect: [:m | m at: "method"])
+      equals: #("initialize", "initialized", "thread/start", "turn/start")
+
+  // --- approvals ---
+  testAListedCommandIsApproved =>
+    run := self
+      run: "codex-listed"
+      script: #{#turn => #(self commandRequest: "just test" in: "codex-listed")}
+      config: #{"allowedCommands" => #("just test")}
+    self assert: (run at: #answers) equals: #(#{"id" => 0, "result" => #{"decision" => "accept"}})
+    self assert: (self denialsIn: run) equals: #()
+
+  testACommandThatIsNotListedIsDeniedWithAnEvent =>
+    run := self
+      run: "codex-unlisted"
+      script: #{#turn => #(self commandRequest: "git push" in: "codex-unlisted")}
+      config: #{"allowedCommands" => #("just test")}
+    self assert: (run at: #answers) equals: #(#{"id" => 0, "result" => #{"decision" => "decline"}})
+    self assert: (run at: #outcome) isOk
+    denied := self denialsIn: run
+    self
+      assert: denied size
+      equals: 1
+    self
+      assert: (denied first at: "raw")
+      equals: #{
+        "method" => "permission_denied",
+        "type" => "permission_denied",
+        "tool_name" => "exec_command",
+        "tool_use_id" => "item-1",
+        "tool_input" => #{
+          "command" => "/bin/bash -lc 'git push'",
+          "cwd" => (self dirFor: "codex-unlisted"),
+          "reason" => "why"
+        }
+      }
+    self
+      assert: denied first keys asSet
+      equals: #("raw", "method", "usage", "rateLimits", "timestamp") asSet
+
+  testFileChangesAndRightsAreDenied =>
+    run := self run: "codex-changes" script: #{#turn => self changeRequests} config: #{}
+    self
+      assert: (run at: #answers)
+      equals: #(
+        #{"id" => 1, "result" => #{"decision" => "decline"}},
+        #{"id" => 2, "result" => #{"permissions" => #{}, "scope" => "turn"}}
+      )
+    self
+      assert: ((self denialsIn: run) collect: [:e :: Dictionary | (e at: "raw") at: "tool_name"])
+      equals: #("apply_patch", "request_permissions")
+
+  testFullAccessApprovesAllOfThem =>
+    name := "codex-full-approves"
+    asked := self changeRequests
+      ++ #(self commandRequest: "rm -rf x; id" in: name, self toolRequest: "rw")
+    run := self run: name script: #{#turn => asked} config: #{"sandbox" => "danger-full-access"}
+    self
+      assert: (run at: #answers)
+      equals: #(
+        #{"id" => 1, "result" => #{"decision" => "accept"}},
+        #{
+          "id" => 2,
+          "result" => #{"permissions" => #{"network" => #{"enabled" => true}}, "scope" => "turn"}
+        },
+        #{"id" => 0, "result" => #{"decision" => "accept"}},
+        #{"id" => 3, "result" => #{"action" => "accept", "content" => #{}, "_meta" => nil}}
+      )
+    self
+      assert: (self denialsIn: run)
+      equals: #()
+
+  testMcpToolsAreApprovedByTheListOnly =>
+    run := self
+      run: "codex-mcp"
+      script: #{#turn => #(self toolRequest: "ro", self toolRequest: "rw")}
+      config: #{"allowedMcpTools" => #("mcp__docs__ro")}
+    self
+      assert: ((run at: #answers) collect: [:a :: Dictionary | (a at: "result") at: "action"])
+      equals: #("accept", "decline")
+    denied := (self denialsIn: run) first at: "raw"
+    self assert: (denied at: "tool_name") equals: "mcp__docs__rw"
+    self assert: (denied at: "tool_input") equals: #{"q" => "x"}
+
+  /// A question of the server itself is not a tool that could be listed.
+  testAQuestionOfAnMcpServerIsDeclined =>
+    question := #{
+      "id" => 4,
+      "method" => "mcpServer/elicitation/request",
+      "params" => #{"serverName" => "docs", "mode" => "form", "message" => "Name?", "_meta" => nil}
+    }
+    #("workspace-write", "danger-full-access") do: [:sandbox |
+      run := self
+        run: "codex-question"
+        script: #{#turn => #(question)}
+        config: #{"allowedMcpTools" => #("mcp__docs"), "sandbox" => sandbox}
+      self
+        assert: ((run at: #answers) collect: [:a :: Dictionary | (a at: "result") at: "action"])
+        equals: #("decline")
+      self
+        assert: (self denialsIn: run) size
+        equals: 1
+    ]
+
+  testARequestThatIsNotKnownIsRefusedAndNotLeftOpen =>
+    unknown := #{"id" => "u", "method" => "some/new/request", "params" => #{"a" => 1}}
+    #("workspace-write", "danger-full-access") do: [:sandbox |
+      run := self
+        run: "codex-unknown"
+        script: #{#turn => #(unknown)}
+        config: #{"sandbox" => sandbox}
+      answer := (run at: #answers) first
+      self assert: (answer at: "id") equals: "u"
+      self assert: ((answer at: "error") at: "code") equals: -32601
+      denied := (self denialsIn: run) first at: "raw"
+      self assert: (denied at: "tool_name") equals: "some/new/request"
+    ]
+
+  testRequestsWithoutUsableParamsAreDenied =>
+    methods := #(
+      "item/commandExecution/requestApproval", "item/fileChange/requestApproval",
+      "item/permissions/requestApproval", "mcpServer/elicitation/request"
+    )
+    asked := methods collect: [:m | #{"id" => 9, "method" => m, "params" => nil}]
+    run := self run: "codex-no-params" script: #{#turn => asked} config: #{}
+    self assert: (run at: #outcome) isOk
+    self assert: (self denialsIn: run) size equals: 4
+
+  /// One that comes while the client waits for an answer of its own, with the
+  /// id of the request that is waited for (`turn/start` is the fourth).
+  testARequestBeforeTheTurnIsAcknowledgedIsAnsweredToo =>
+    name := "codex-early"
+    early := (self commandRequest: "just test" in: name) at: "id" put: 4
+    run := self
+      run: name
+      script: #{#early => #(early)}
+      config: #{"allowedCommands" => #("just test")}
+    self assert: (run at: #outcome) isOk
+    self assert: (run at: #answers) equals: #(#{"id" => 4, "result" => #{"decision" => "accept"}})
+
+  testNoSecretIsInAnEventOrTheLog =>
+    name := "codex-approval-secrets"
+    script := #{
+      #config => #{"mcp_servers" => #{"theirs" => #{"env" => #{"T" => "PLANTED_THEIRS"}}}},
+      #turn => #(
+        self commandRequest: "just PLANTED_ENV" in: name,
+        self commandRequest: "git push PLANTED_ENV" in: name,
+        #{"id" => 8, "method" => "PLANTED_ENV", "params" => #{"PLANTED_ENV" => "PLANTED_ENV"}}
+      )
+    }
+    config := #{
+      "allowedCommands" => #("just *", "echo PLANTED_LISTED"),
+      "env" => #{"KEY" => "PLANTED_ENV"}
+    }
+    box := Ets new: #codex_approval_results type: #set
+    log := self
+      captureLog: name
+      during: [box at: #run put: (self run: name script: script config: config)]
+    results :: Dictionary(Symbol, Dynamic) := box at: #run
+    box delete
+    self assert: (results at: #outcome) isOk
+    self assert: (self denialsIn: results) size equals: 2
+    // Booleans: a failed `equals:` would print what it got.
+    self deny: ((results at: #events) printString includesSubstring: "PLANTED")
+    self deny: ((results at: #status) includesSubstring: "PLANTED")
+    self assert: (log includesSubstring: "codex denying")
+    self deny: (log includesSubstring: "PLANTED")
+
+  // --- helpers ---
+  dirFor: name :: String -> String =>
+    (File absolutePath: "target/bt-test-tmp/" ++ name) unwrap
+
+  client: name :: String script: script :: Dictionary config: config :: Dictionary -> CodexClient =>
+    self client: name script: script config: config onEvent: nil
+
+  client: name :: String
+      script: script :: Dictionary
+      config: config :: Dictionary
+      onEvent: onEvent :: Block(Dictionary, Object) | Nil -> CodexClient =>
+    command := FakeCodex in: (self dirFor: name) script: script
+    CodexClient
+      start: (self dirFor: name)
+      config: (config at: "command" put: command |> at: "readTimeoutMs" put: 30000)
+      onEvent: onEvent
+
+  assertUnsafe: client :: CodexClient in: name :: String =>
+    opened := client startSession
+    client stop
+    self assert: opened error kind equals: "unsafe_configuration"
+    methods := (FakeCodex receivedIn: (self dirFor: name)) collect: [:m | m at: "method"]
+    self deny: (methods includes: "thread/start")
+
+  /// Runs a session with one turn. Answers its outcome, the events, what the
+  /// client answered the app-server, and how the actor shows itself.
+  run: name :: String
+      script: script :: Dictionary
+      config: config :: Dictionary -> Dictionary(Symbol, Dynamic) =>
+    events := Ets new: #codex_approval_events type: #orderedSet
+    client := self
+      client: name
+      script: script
+      config: config
+      onEvent: [:e :: Dictionary | events at: events size put: e]
+    client startSession unwrap
+    (client startTurn: "thread-1" prompt: "p" title: "T") unwrap
+    outcome := nil
+    [outcome isNil] whileTrue: [outcome := client streamStep]
+    status := (Erlang sys get_status: client pid) printString
+    client stop
+    seen := events keys sort collect: [:key | events at: key]
+    events delete
+    #{
+      #outcome => outcome,
+      #events => seen,
+      #answers => ((FakeCodex receivedIn: (self dirFor: name))
+        reject: [:m | m includesKey: "method"]
+      ),
+      #status => status
+    }
+
+  denialsIn: run :: Dictionary -> List(Dictionary) =>
+    events :: List(Dictionary) := run at: #events
+    events select: [:e | (e at: "method") =:= "permission_denied"]
+
+  commandRequest: script :: String in: name :: String -> Dictionary =>
+    #{
+      "id" => 0,
+      "method" => "item/commandExecution/requestApproval",
+      "params" => #{
+        "kind" => "command",
+        "itemId" => "item-1",
+        "reason" => "why",
+        "command" => "/bin/bash -lc '" ++ script ++ "'",
+        "cwd" => (self dirFor: name)
+      }
+    }
+
+  toolRequest: tool :: String -> Dictionary =>
+    #{
+      "id" => 3,
+      "method" => "mcpServer/elicitation/request",
+      "params" => #{
+        "serverName" => "docs",
+        "mode" => "form",
+        "message" => "Allow?",
+        "_meta" => #{
+          "codex_approval_kind" => "mcp_tool_call",
+          "tool_name" => tool,
+          "tool_params" => #{"q" => "x"}
+        }
+      }
+    }
+
+  changeRequests -> List(Dictionary) =>
+    #(
+      #{
+        "id" => 1,
+        "method" => "item/fileChange/requestApproval",
+        "params" => #{"itemId" => "item-2", "reason" => nil, "grantRoot" => nil}
+      },
+      #{
+        "id" => 2,
+        "method" => "item/permissions/requestApproval",
+        "params" => #{"itemId" => "item-3", "permissions" => #{"network" => #{"enabled" => true}}}
+      }
+    )
+
+  /// Everything logged at any level while `block` runs.
+  captureLog: name :: String during: block :: Block(Object) -> String =>
+    path := (self dirFor: name) ++ "-log.txt"
+    File delete: path
+    level := Logger logLevel
+    handler := #agents_approval_capture
+    (Erlang logger)
+      add_handler: handler
+      module: #logger_std_h
+      config: #{
+        #level => #all,
+        // An atom: a String nested in a map reaches OTP as a tagged tuple.
+        #config => #{#file => (Erlang erlang binary_to_atom: path)}
+      }
+    Logger logLevel: #debug
+    block ensure: [
+      Logger logLevel: level
+      Erlang logger_std_h filesync: handler
+      (Erlang logger) remove_handler: handler
+    ]
+    (File readAll: path) unwrap

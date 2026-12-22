@@ -1,0 +1,50 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// FakeCodex — writes a stand-in for `codex app-server` (`fake_codex.es`) for a
+/// test. It answers the requests of a session as codex 0.179.0 does. `script`
+/// changes that; all keys are optional:
+/// - `#home`: the `codexHome` it reports. By default a directory `home` beside
+///   it, which is created. nil for none.
+/// - `#config`: the `config` that `config/read` answers (default empty), or
+///   "error" for an error.
+/// - `#thread`: fields to change in the answer to `thread/start`/`thread/resume`.
+/// - `#early`: messages sent before the answer to `turn/start`.
+/// - `#turn`: messages sent after it. A completed turn follows them.
+///
+/// After each message that is a request it waits for the client's answer, so
+/// once the turn has completed all of them are in `stdin.txt`.
+Object subclass: FakeCodex
+
+  /// Writes the fake into `dir` (created fresh). Answers the path to execute.
+  class in: dir :: String script: script :: Dictionary -> String =>
+    File deleteAll: dir
+    (File mkdirAll: dir ++ "/home") unwrap
+    (File
+      writeAll: dir ++ "/script.json"
+      contents: (Json generate: #{
+        "home" => (script at: #home ifAbsent: [dir ++ "/home"]),
+        "config" => (script at: #config ifAbsent: [#{}]),
+        "thread" => (script at: #thread ifAbsent: [#{}]),
+        "early" => (script at: #early ifAbsent: [#()]),
+        "turn" => (script at: #turn ifAbsent: [#()])
+      }
+      )
+    ) unwrap
+    fake := dir ++ "/fake.es"
+    (File writeAll: fake contents: (File readAll: "test/fixtures/fake_codex.es") unwrap) unwrap
+    // A shebang means nothing on Windows: a `.cmd` launcher runs it there.
+    System osFamily =:= "win32" ifTrue: [
+      (File writeAll: dir ++ "/fake.cmd" contents: "@echo off\r\nescript ""%~dp0fake.es"" %*\r\n"
+      ) unwrap
+      ^dir ++ "/fake.cmd"
+    ]
+    (File setMode: fake mode: 493) unwrap
+    fake
+
+  /// The messages the fake in `dir` got, in order.
+  class receivedIn: dir :: String -> List(Dictionary) =>
+    lines := (File readAll: dir ++ "/stdin.txt") unwrap splitOn: "\n"
+    received :: List(Dictionary) := (lines reject: [:line | line isEmpty])
+      collect: [:line | (Json parse: line) unwrap]
+    received

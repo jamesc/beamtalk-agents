@@ -94,7 +94,8 @@ TestCase subclass: CodexResumeTest
         Json generate: #{"id" => 1, "result" => #{}},
         Json generate: (answer at: "id" put: 2)
       )
-    CodexClient start: dir config: #{"command" => script, "resumeSessionId" => id} onEvent: nil
+    config := #{"command" => script, "resumeSessionId" => id, "sandbox" => "danger-full-access"}
+    CodexClient start: dir config: config onEvent: nil
 
   /// An escript (so it runs on Windows too) that answers each request with the
   /// next line, having written the request to `requests.txt`.

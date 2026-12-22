@@ -225,7 +225,10 @@ TestCase subclass: FailedTurnTest
   codex: name :: String printing: lines :: List(String) -> CodexClient =>
     dir := (File absolutePath: "target/bt-test-tmp/" ++ name) unwrap
     script := self fakeCliIn: dir printing: lines
-    CodexClient start: dir config: #{"command" => script} onEvent: nil
+    CodexClient
+      start: dir
+      config: #{"command" => script, "sandbox" => "danger-full-access"}
+      onEvent: nil
 
   /// A fake CLI (an escript, so it runs on Windows too): prints `lines`, then
   /// reads stdin until it closes. Answers the path to execute.

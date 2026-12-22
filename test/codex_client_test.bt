@@ -75,7 +75,8 @@ TestCase subclass: CodexClientTest
       #systemPrompt => nil,
       #mcpServers => #{},
       #env => #{},
-      #cleanEnv => false
+      #cleanEnv => false,
+      #policy => (Result ok: CodexPolicy new)
     }
     self
       assert: (CodexClient settingsFrom: #{})
@@ -182,7 +183,12 @@ TestCase subclass: CodexClientTest
     script := self fakeAppServerIn: dir
     client := CodexClient
       start: dir
-      config: #{"command" => script, "model" => "m1", "reasoning" => "high"}
+      config: #{
+        "command" => script,
+        "model" => "m1",
+        "reasoning" => "high",
+        "sandbox" => "danger-full-access"
+      }
       onEvent: nil
     self assert: client startSession unwrap equals: #{"threadId" => "thread-1", "confirmed" => true}
     turn := client startTurn: "thread-1" prompt: "do it" title: "T"
@@ -219,6 +225,7 @@ TestCase subclass: CodexClientTest
       config: #{
         "command" => (self fakeAppServerIn: dir),
         "readTimeoutMs" => 30000,
+        "sandbox" => "danger-full-access",
         "mcpServers" => #{"s" => [1]}
       }
       onEvent: nil

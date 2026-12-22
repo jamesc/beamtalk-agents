@@ -148,9 +148,124 @@ failed or cancelled turn's error. Other events that quote the question (the
 
 ### Codex
 
-`CodexClient` has no such limits. It always asks for the sandbox policy
-`dangerFullAccess` and approves everything the app-server asks for, so **a Codex
-agent can do whatever this node's user can**, and no config key changes that.
+**Changed:** `CodexClient` used to run everything with full access. Now an agent
+is confined to its workspace unless you say otherwise. For the old behaviour, set
+`"sandbox" => "danger-full-access"`.
+
+These are keys of the `CodexClient` config, not of `SessionOptions`:
+
+| Key | What it does |
+|---|---|
+| `"sandbox"` | what a command may do without asking: `"workspace-write"` (default), `"read-only"` or `"danger-full-access"` |
+| `"approvalPolicy"` | when Codex asks for more: `"on-request"` (default), `"untrusted"` or `"never"` |
+| `"allowedCommands"` | the commands that are approved when Codex asks, none by default |
+| `"allowedMcpTools"` | the tools of `"mcpServers"` that may be used, none by default: `mcp__<server>__<tool>`, or `mcp__<server>` for all of a server |
+
+A value that isn't known fails `startSession` with the kind `invalid_option`.
+
+#### What each sandbox allows
+
+| | `"read-only"` | `"workspace-write"` | `"danger-full-access"` |
+|---|---|---|---|
+| read files | all that this node's user can | the same | the same |
+| run commands | in the sandbox | in the sandbox | freely |
+| write files | nowhere | in the workspace, but not in its `.git` and `.codex` | anywhere |
+| network, Unix sockets | no | no | yes |
+| listed commands | **outside the sandbox** | **outside the sandbox** | all are approved |
+| MCP tools | the listed ones | the listed ones | all |
+
+- **Any command runs in the sandbox without asking**, unless Codex takes it for
+  dangerous (`rm -rf`).
+- **`/tmp` and `$TMPDIR` aren't writable.** For tools that need a temporary
+  directory, set `TMPDIR` in `env` to one in the workspace.
+- **Only the workspace's own `.git` is protected**, so `git commit` there has to
+  be listed. In a repository in a subdirectory the agent can commit, but also
+  change the hooks and settings that git obeys: see
+  [Listing git](#listing-git).
+- **An agent can still read** the files of this node's user, Codex's login
+  included.
+
+#### Approvals
+
+| `"approvalPolicy"` | Codex asks |
+|---|---|
+| `"on-request"` | when the agent wants a command out of the sandbox, changes files elsewhere or uses an MCP tool |
+| `"untrusted"` | before every command and every change to a file. So only the listed commands run, first in the sandbox, and outside it if they fail there |
+| `"never"` | not at all: what the sandbox doesn't allow fails, and no list has an effect. With `"danger-full-access"`, Codex refuses `rm -rf` by itself |
+
+An entry of `"allowedCommands"` is made of plain words, such as `just test`. It
+matches that command only; ` *` at its end stands for any arguments
+(`git commit *`). A request is approved if it is for one such command, run by
+`bash`, `sh` or `zsh`, in the workspace itself. Denied are, among others:
+
+- more than one command (`;`, `&&`, `|`, a line break), redirections, variables,
+  `$(...)` and wildcards. Quoted text as in `git commit -m 'a message'` is fine;
+- the same command in another directory, one in the workspace included.
+
+**A listed command runs with all the rights of this node's user, and so does
+whatever it runs.** `just test` runs what the agent wrote in the `Justfile`. List
+only what you would let do anything.
+
+Everything else is denied, a kind of request that this package doesn't know
+included. The turn goes on, and `onEvent` gets the event described under
+[Refused tools](#refused-tools), without the session's secrets. Its `"tool_name"`
+is `exec_command` (with `"command"`, `"cwd"` and `"reason"` as its input),
+`apply_patch` (Codex doesn't say for which file), `request_permissions`,
+`mcp__<server>__<tool>`, or else the name of the request. A command that fails in
+the sandbox is no denial and has no such event.
+
+#### Listing git
+
+A listed command runs outside the sandbox, so a listed `git` runs there what the
+agent has put into a repository that it can write, such as a clone in a
+subdirectory. **No listed `git push` is safe in such a repository.** At least turn
+the hooks off:
+
+```text
+git -c core.hooksPath=/dev/null -C clone push *
+```
+
+That stops hooks in `.git/hooks` and in a `core.hooksPath` of the repository
+(tried with git 2.43). It doesn't stop:
+
+- **Programs named in `.git/config`**: `core.sshCommand`, `credential.helper`,
+  `remote.<name>.receivepack` and an `ext::` remote all ran on a push;
+  `core.fsmonitor`, `gpg.program` and filters ran on `commit` or `add`. By its
+  documentation, newer git can name hooks there as well.
+- **Arguments that the final ` *` lets in**: `--receive-pack=<program>` runs a
+  program with nothing planted at all.
+- **Another destination**: the agent can push elsewhere, with your credentials.
+
+To be safe, don't list `git push`. Push from your own code, out of a clone the agent
+can't write: `git fetch <the agent's clone> <branch>` there, then push. With all of
+the above planted in the agent's clone, neither step ran any of it.
+
+#### What Codex's own files can change
+
+Nothing, unless the sandbox is `"danger-full-access"`:
+
+- **Settings** (`~/.codex/config.toml`) that could widen the rights are overridden:
+  writable directories, network, reviewer, web search, `notify`, hooks, plugins, apps
+  and MCP servers. Codex uses only the servers in `"mcpServers"`. One that has
+  the same name as one of the user's stops the start.
+- **The workspace's `.codex`** isn't obeyed, whether the user has marked the
+  workspace as trusted or not. Its `AGENTS.md` still is, but not where the user has
+  marked it: Codex can only take that back by ignoring both.
+- **Rules** (`~/.codex/rules/*.rules`, which Codex also writes when a person
+  chooses to always allow a command) can't be overridden. If there are any, the
+  session doesn't start, and the error names them. Remove them, or set `CODEX_HOME`
+  in `env` to a directory that holds only the login.
+
+If Codex can't be held to the policy, `startSession` fails with the kind
+`unsafe_configuration`.
+
+This was checked on Linux with Codex 0.179.0 and a stand-in for the model
+(`scripts/check_codex_policy.py`). Not checked:
+
+- a session with a real account, where Codex can offer more tools;
+- macOS and Windows. On Windows no listed command is approved, as Codex uses another
+  shell there;
+- an administrator's files in `/etc/codex`. Their rules, if any, still apply.
 
 ## Token usage
 
@@ -205,3 +320,6 @@ Unit tests run everywhere. Integration tests need the real CLIs and skip
 without them: `codex` for `CodexClientIntegrationTest`, `claude` for
 `ClaudeBackendIntegrationTest` (its `testStartTurn` also needs
 `ANTHROPIC_API_KEY`).
+
+`scripts/check_codex_policy.py` runs the real `codex` against hostile settings
+and workspaces, and needs no account. Run it after an update of Codex.

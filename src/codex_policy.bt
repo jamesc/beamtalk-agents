@@ -1,0 +1,335 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// CodexPolicy — what the agent of a `CodexClient` may do: Codex's sandbox and
+/// approval policy, and which of its requests for more are granted.
+///
+/// - `sandbox`: what a command may do without asking, in Codex's own words:
+///   "read-only", "workspace-write" (the default) or "danger-full-access".
+/// - `approvalPolicy`: when Codex asks: "on-request" (the default), "untrusted"
+///   or "never".
+/// - `allowedCommands`: the commands that are approved when Codex asks. Each is
+///   compared word by word, and ` *` at its end stands for any arguments. An
+///   approved command runs **outside the sandbox**.
+/// - `allowedMcpTools`: the tools of the session's own MCP servers that may be
+///   used: `mcp__<server>__<tool>`, or `mcp__<server>` for all of a server.
+///
+/// With "danger-full-access" all is approved and both lists mean nothing. With
+/// the others, whatever isn't listed or isn't understood is denied.
+///
+/// All of this was checked with codex 0.179.0.
+///
+/// ## Examples
+/// ```beamtalk
+/// CodexPolicy new sandbox // => "workspace-write"
+/// ```
+typed Value subclass: CodexPolicy
+  field: sandbox :: String = "workspace-write"
+  field: approvalPolicy :: String = "on-request"
+  field: allowedCommands :: List(String) = #()
+  field: allowedMcpTools :: List(String) = #()
+
+  /// The policy a backend config asks for, or what is wrong with it. A key that
+  /// is missing or nil takes its default. The text names the key only: a value
+  /// could hold a secret.
+  class fromConfig: config :: Dictionary -> Result(CodexPolicy, String) =>
+    sandbox := self valueOf: "sandbox" in: config default: "workspace-write"
+    approval := self valueOf: "approvalPolicy" in: config default: "on-request"
+    commands := self valueOf: "allowedCommands" in: config default: #()
+    tools := self valueOf: "allowedMcpTools" in: config default: #()
+    (#("read-only", "workspace-write", "danger-full-access") includes: sandbox) ifFalse: [
+      ^Result error: "sandbox must be ""read-only"", ""workspace-write"" or ""danger-full-access"""
+    ]
+    (#("on-request", "untrusted", "never") includes: approval)
+      ifFalse: [^Result error: "approvalPolicy must be ""on-request"", ""untrusted"" or ""never"""]
+    (self is: commands listOf: [:text | self isCommand: text]) ifFalse: [
+      ^Result error: "allowedCommands must be a list of commands of plain words, each with at most a ` *` at its end"
+    ]
+    (self is: tools listOf: [:text | self isMcpTool: text]) ifFalse: [
+      ^Result error: "allowedMcpTools must be a list of `mcp__<server>` or `mcp__<server>__<tool>`"
+    ]
+    Result ok: (self
+      sandbox: sandbox
+      approvalPolicy: approval
+      allowedCommands: commands
+      allowedMcpTools: tools
+    )
+
+  class valueOf: key :: String in: config :: Dictionary default: default :: Object -> Dynamic =>
+    (config at: key ifAbsent: [nil]) ifNil: [default]
+
+  class is: value :: Object listOf: check :: Block(String, Boolean) -> Boolean =>
+    value match: [
+      list :: List -> (list allSatisfy: [:each :: Object |
+        each match: [
+          text :: String -> (check value: text);
+          _ -> false
+        ]
+      ]
+      );
+      _ -> false
+    ]
+
+  /// Can `text` be in `allowedCommands`? Plain words with one space between
+  /// them, so nothing that means something to a shell. The first can't be `*`
+  /// (any command) or hold a `=` (which would set a variable for the command).
+  class isCommand: text :: String -> Boolean =>
+    text matchesRegex: "\\A[A-Za-z0-9_./+@][A-Za-z0-9_./+@-]*( [A-Za-z0-9_./:=@%+,-]+)*( [*])?\\z"
+
+  class isMcpTool: text :: String -> Boolean =>
+    text matchesRegex: "\\Amcp__[A-Za-z0-9_-]*[A-Za-z0-9-]\\z"
+
+  /// The `config` of a thread, which goes before Codex's own files. It undoes
+  /// what those could widen: `found` is what `namesIn:` found in them. Codex
+  /// merges the two, so a server or a project has to be named to be undone.
+  ///
+  /// A project that they don't name, and so the workspace as a rule, needs
+  /// nothing: Codex obeys the `.codex` of a trusted one only. Called untrusted, it
+  /// would lose its `AGENTS.md` too.
+  class threadConfig: found :: Dictionary mcpServers: servers :: Dictionary -> Dictionary =>
+    foreign := found at: "mcpServers" ifAbsent: [#()]
+    projects := found at: "projects" ifAbsent: [#()]
+    #{
+      "sandbox_workspace_write" => #{
+        "writable_roots" => #(),
+        "network_access" => false,
+        "exclude_tmpdir_env_var" => true,
+        "exclude_slash_tmp" => true
+      },
+      "approvals_reviewer" => "user",
+      "web_search" => "disabled",
+      "notify" => #(),
+      "features" => #{
+        "hooks" => false,
+        "plugins" => false,
+        "apps" => false,
+        "browser_use" => false,
+        "computer_use" => false
+      },
+      "projects" => (projects
+        inject: #{}
+        into: [:all :: Dictionary :path | all at: path put: #{"trust_level" => "untrusted"}]
+      ),
+      "mcp_servers" => (foreign
+        inject: (self askingServers: servers)
+        into: [:all :: Dictionary :name | all at: name put: #{"enabled" => false}]
+      )
+    }
+
+  /// `servers` with Codex told to ask before each tool. By itself it would run
+  /// a tool that the server calls read-only.
+  class askingServers: servers :: Dictionary -> Dictionary =>
+    servers keys
+      inject: servers
+      into: [:all :: Dictionary :name |
+        (all at: name) match: [
+          server :: Dictionary -> (all at: name put: (self askingServer: server));
+          _ -> all
+        ]
+      ]
+
+  class askingServer: server :: Dictionary -> Dictionary =>
+    asking := server at: "default_tools_approval_mode" put: "prompt"
+    (server at: "tools" ifAbsent: [nil]) match: [
+      tools :: Dictionary -> (asking
+        at: "tools"
+        put: (tools keys
+          inject: tools
+          into: [:all :: Dictionary :name |
+            (all at: name) match: [
+              tool :: Dictionary -> (all at: name put: (tool removeKey: "approval_mode"));
+              _ -> all
+            ]
+          ]
+        )
+      );
+      _ -> asking
+    ]
+
+  /// The names of the MCP servers and projects in the answer to `config/read`.
+  /// Nothing else of it is kept, as it holds the values too.
+  class namesIn: result :: Dictionary -> Dictionary =>
+    config := result at: "config" ifAbsent: [nil]
+    #{
+      "mcpServers" => (self keysOf: "mcp_servers" in: config),
+      "projects" => (self keysOf: "projects" in: config)
+    }
+
+  class keysOf: key :: String in: config :: Object -> List =>
+    config match: [
+      d :: Dictionary -> ((d at: key ifAbsent: [nil]) match: [
+        named :: Dictionary -> named keys;
+        _ -> #()
+      ]
+      );
+      _ -> #()
+    ]
+
+  /// Why `home`, the directory Codex says its files are in, could widen the
+  /// policy, or nil. Its rules (`rules/*.rules`) let commands out of the sandbox
+  /// unasked, and nothing that a client can send turns them off.
+  class objectionToHome: home :: Object -> String | Nil =>
+    home match: [
+      path :: String -> (File listDirectory: path)
+        ifOk: [:names :: List(String) |
+          rules := names detect: [:name | name lowercase =:= "rules"] ifNone: [nil]
+          rules isNil ifTrue: [nil] ifFalse: [self objectionToRulesIn: path ++ "/" ++ rules]
+        ]
+        ifError: [:_e |
+          "the directory of codex, {path}, can't be read, so its rules can't be checked"
+        ];
+      _ -> "codex does not say where its configuration is, so its rules can't be checked"
+    ]
+
+  class objectionToRulesIn: dir :: String -> String | Nil =>
+    (File listDirectory: dir)
+      ifOk: [:names :: List(String) |
+        rules := (names select: [:name | name lowercase endsWith: ".rules"]) sort
+        rules isEmpty
+          ifTrue: [nil]
+          ifFalse: [
+            files := (rules collect: [:name | "{dir}/{name}"]) join: ", "
+            "codex has rules that can let commands out of the sandbox: {files}. Remove them, or set CODEX_HOME in env to a directory that holds only the login"
+          ]
+      ]
+      ifError: [:_e | "the rules of codex in {dir} can't be read"]
+
+  /// Is it about a command alone, and not about input for one that runs already
+  /// or access to a host? An older Codex has no `kind`.
+  class isPlainRequest: params :: Dictionary -> Boolean =>
+    #{?"kind" => kind, ?"networkApprovalContext" => network} := params
+    network isNil and: [kind isNil or: [kind =:= "command"]]
+
+  /// Does `words` match an entry of `allowedCommands`?
+  class command: allowed :: String matches: words :: List(String) -> Boolean =>
+    pattern := allowed splitOn: " "
+    pattern last =:= "*" ifFalse: [^pattern =:= words]
+    fixed := pattern size - 1
+    (words take: fixed) =:= (pattern take: fixed)
+
+  /// The words of the one command that `text` runs, or nil if it is anything
+  /// else. Codex gives the command line of a shell, such as
+  /// `/bin/bash -lc 'git status'`. The agent can choose the shell, so only the
+  /// usual ones count.
+  class wordsOfShellCommand: text :: String -> List(String) | Nil =>
+    (self wordsIn: text) match: [
+      #(shell, option, script) ->
+        ((self isShell: shell) and: [#("-c", "-lc") includes: option])
+          ifTrue: [self wordsIn: script]
+          ifFalse: [nil];
+      _ -> nil
+    ]
+
+  class isShell: path :: String -> Boolean =>
+    path matchesRegex: "\\A(/usr|/usr/local|/opt/homebrew)?/bin/(ba|z)?sh\\z"
+
+  /// The words of a simple shell command, without their quotes, or nil if `text`
+  /// holds anything that isn't just a word: an operator, an expansion, a
+  /// pattern, a comment, a line break outside quotes.
+  ///
+  /// All of `text` has to be made up of what is known here, with one space
+  /// between the words; else it isn't the command it seems to be.
+  class wordsIn: text :: String -> List(String) | Nil =>
+    text size > 20000 ifTrue: [^nil]
+    // Plain characters, '...' or "..." without `$`, a backquote or a bare `\`.
+    part := "(?:[A-Za-z0-9_./:@%+,-][A-Za-z0-9_./:=@%+,-]*+|'[^']*+'|""(?:[^""\\\\$`]|\\\\[""\\\\$`])*+"")"
+    words := text allMatches: part ++ "++"
+    (words isEmpty or: [(words join: " ") =/= text]) ifTrue: [^nil]
+    words
+      collect: [:word | ((word allMatches: part) collect: [:each | self unquoted: each]) join: ""]
+
+  class unquoted: part :: String -> String =>
+    (part startsWith: "'") ifTrue: [^part replaceAllRegex: "\\A'|'\\z" with: ""]
+    (part startsWith: """") ifFalse: [^part]
+    part replaceAllRegex: "\\A""|""\\z" with: "" |> replaceAllRegex: "\\\\([""\\\\$`])" with: "\\1"
+
+  /// The name of a server's tool as `allowedMcpTools` has it, with `_` for what
+  /// a tool's name can't have. `tool` is nil for the whole server.
+  class mcpToolName: server :: String tool: tool :: String | Nil -> String =>
+    name := tool isNil ifTrue: ["mcp__" ++ server] ifFalse: ["mcp__" ++ server ++ "__" ++ tool]
+    name replaceAllRegex: "[^A-Za-z0-9_-]" with: "_"
+
+  isFullAccess -> Boolean => self.sandbox =:= "danger-full-access"
+
+  // --- What Codex is told ---
+
+  /// `sandboxPolicy` of a turn. With "workspace-write" that is the workspace
+  /// alone: Codex by itself would add `/tmp` and `$TMPDIR`, which other
+  /// sessions share.
+  sandboxPolicy -> Dictionary =>
+    self.sandbox match: [
+      "danger-full-access" -> #{"type" => "dangerFullAccess"};
+      "workspace-write" ->
+        #{
+          "type" => "workspaceWrite",
+          "writableRoots" => #(),
+          "networkAccess" => false,
+          "excludeTmpdirEnvVar" => true,
+          "excludeSlashTmp" => true
+        };
+      _ -> #{"type" => "readOnly", "networkAccess" => false}
+    ]
+
+  /// What `thread/start` and `thread/resume` get besides the session's options.
+  ///
+  /// The thread itself is opened read-only, and each turn sets the sandbox that
+  /// is meant. A thread opened with "workspace-write" would make Codex record
+  /// the workspace as trusted in the user's `config.toml`, and then obey the
+  /// workspace's own `.codex` directory.
+  threadSettings -> Dictionary =>
+    #{
+      "sandbox" => "read-only",
+      "approvalPolicy" => self.approvalPolicy,
+      "approvalsReviewer" => "user"
+    }
+
+  /// Does Codex's answer to these say that they apply? An administrator's
+  /// requirements, or another version, could have changed them.
+  isAppliedIn: result :: Dictionary -> Boolean =>
+    #{
+      ?"sandbox" => sandbox,
+      ?"approvalPolicy" => approval,
+      ?"approvalsReviewer" => reviewer
+    } := result
+    readOnly := sandbox match: [
+      #{"type" => type} -> type =:= "readOnly";
+      _ -> false
+    ]
+    readOnly and: [approval =:= self.approvalPolicy and: [reviewer =:= "user"]]
+
+  // --- What Codex asks for ---
+
+  /// May the command run that `params` of an
+  /// `item/commandExecution/requestApproval` asks for? `workspace` is the
+  /// session's directory. Elsewhere, in a directory below it included, a
+  /// command such as `git` could obey files that the agent has put there.
+  allowsCommand: params :: Dictionary workspace: workspace :: String -> Boolean =>
+    self isFullAccess ifTrue: [^true]
+    params match: [
+      #{"command" => command :: String, "cwd" => cwd} when: [cwd =:= workspace] -> ((CodexPolicy
+        isPlainRequest: params
+      )
+        and: [
+          (CodexPolicy wordsOfShellCommand: command) match: [
+            words :: List ->
+              (self.allowedCommands
+                anySatisfy: [:allowed | CodexPolicy command: allowed matches: words]
+              );
+            _ -> false
+          ]
+        ]
+      );
+      _ -> false
+    ]
+
+  allowsMcpTool: tool :: String server: server :: String -> Boolean =>
+    self isFullAccess or: [
+      (self.allowedMcpTools includes: (CodexPolicy mcpToolName: server tool: nil))
+        or: [self.allowedMcpTools includes: (CodexPolicy mcpToolName: server tool: tool)]
+    ]
+
+  /// Without the commands, since one could hold a token.
+  printString -> String =>
+    "a CodexPolicy({self.sandbox}, {self.approvalPolicy})"
+
+  displayString -> String => self printString
