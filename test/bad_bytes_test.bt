@@ -103,7 +103,11 @@ TestCase subclass: BadBytesTest
 
   configIn: dir :: String -> Dictionary =>
     command := System osFamily =:= "win32" ifTrue: [dir ++ "/fake.cmd"] ifFalse: [dir ++ "/fake.es"]
-    #{"command" => command, "env" => #{"API_KEY" => "PLANTED_ENV"}}
+    #{
+      "command" => command,
+      "env" => #{"API_KEY" => "PLANTED_ENV"},
+      "sandbox" => "danger-full-access"
+    }
 
   /// Writes a fake CLI into a fresh directory, and answers it. The fake writes
   /// `stderr` and `stdout` byte for byte, then exits with 1 if `exit`, else

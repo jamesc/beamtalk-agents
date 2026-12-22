@@ -5,8 +5,12 @@
 
 TestCase subclass: CodexSessionOptionsTest
 
-  testNoOptionsLeaveThreadStartUnchanged =>
-    self assert: (CodexClient threadStartParams: #{} cwd: "/w") equals: #{"cwd" => "/w"}
+  /// Settings under which a thread gets nothing but the session's options.
+  fullAccess -> Dictionary =>
+    #{#policy => (CodexPolicy new withSandbox: "danger-full-access")}
+
+  testFullAccessWithoutOptionsHasTheDirectoryOnly =>
+    self assert: (CodexClient threadStartParams: self fullAccess cwd: "/w") equals: #{"cwd" => "/w"}
 
   testModelGoesToThreadStart =>
     params := CodexClient threadStartParams: #{#model => "gpt-5"} cwd: "/w"
@@ -18,7 +22,8 @@ TestCase subclass: CodexSessionOptionsTest
 
   testMcpServersGoToConfigOverride =>
     servers := #{"linear" => #{"command" => "npx"}}
-    params := CodexClient threadStartParams: #{#mcpServers => servers} cwd: "/w"
+    settings := self fullAccess at: #mcpServers put: servers
+    params := CodexClient threadStartParams: settings cwd: "/w"
     self assert: (params at: "config") equals: #{"mcp_servers" => servers}
 
   testReasoningGoesToTurnEffort =>

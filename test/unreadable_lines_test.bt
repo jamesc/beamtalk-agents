@@ -176,7 +176,7 @@ TestCase subclass: UnreadableLinesTest
 
   configIn: dir :: String -> Dictionary =>
     command := System osFamily =:= "win32" ifTrue: [dir ++ "/fake.cmd"] ifFalse: [dir ++ "/fake.es"]
-    #{"command" => command}
+    #{"command" => command, "sandbox" => "danger-full-access"}
 
   freshDir: name :: String -> String =>
     dir := (File absolutePath: "target/bt-test-tmp/" ++ name) unwrap

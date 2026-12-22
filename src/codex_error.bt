@@ -14,6 +14,14 @@ typed AgentError subclass: CodexError
   class invalidEnvironment: detail :: String -> CodexError =>
     self new: #{#kind => "invalid_environment", #detail => detail}
 
+  /// An option of the config has a value that isn't known (see `CodexPolicy`).
+  class invalidOption: detail :: String -> CodexError =>
+    self new: #{#kind => "invalid_option", #detail => detail}
+
+  /// Codex can't be held to the sandbox and approvals asked for.
+  class unsafeConfiguration: detail :: String -> CodexError =>
+    self new: #{#kind => "unsafe_configuration", #detail => detail}
+
   class responseTimeout: requestId :: Integer -> CodexError =>
     self new: #{#kind => "response_timeout", #detail => requestId asString}
 

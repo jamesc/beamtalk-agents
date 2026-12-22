@@ -1,0 +1,174 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// What a CodexPolicy allows, as far as it needs no app-server. The command
+// lines are written the way codex 0.179.0 writes them in its requests.
+
+TestCase subclass: CodexPolicyTest
+
+  // --- options ---
+  testTheDefaultIsTheNarrowOne =>
+    policy := (CodexPolicy fromConfig: #{"sandbox" => nil}) unwrap
+    self
+      assert: policy
+      equals: CodexPolicy new
+    self
+      assert: policy approvalPolicy
+      equals: "on-request"
+    self
+      assert: policy sandboxPolicy
+      equals: #{
+        "type" => "workspaceWrite",
+        "writableRoots" => #(),
+        "networkAccess" => false,
+        "excludeTmpdirEnvVar" => true,
+        "excludeSlashTmp" => true
+      }
+
+  testTheOtherSandboxes =>
+    self
+      assert: (CodexPolicy new withSandbox: "read-only") sandboxPolicy
+      equals: #{"type" => "readOnly", "networkAccess" => false}
+    self
+      assert: (CodexPolicy new withSandbox: "danger-full-access") sandboxPolicy
+      equals: #{"type" => "dangerFullAccess"}
+
+  testAValueThatIsNotKnownIsAnErrorThatDoesNotRepeatIt =>
+    #(
+      #{"sandbox" => "SECRET"},
+      #{"sandbox" => 1},
+      #{"approvalPolicy" => "SECRET"},
+      #{"allowedCommands" => "SECRET"},
+      #{"allowedCommands" => #("just test", 7)},
+      #{"allowedCommands" => #("SECRET; id")},
+      #{"allowedMcpTools" => #("SECRET")},
+      #{"allowedMcpTools" => #{"mcp__s" => true}}
+    )
+      do: [:config :: Dictionary |
+        result := CodexPolicy fromConfig: config
+        self assert: result isError
+        self assert: (result error includesSubstring: config keys first)
+        self deny: (result error includesSubstring: "SECRET")
+      ]
+
+  testACommandThatMeansMoreToAShellCanNotBeListed =>
+    #(
+      "", "*", "* x", "git  add", " git", "git ", "A=1 git", "git*", "git * x", "git add; id",
+      "git $(id)", "git 'a b'", "git a|b", "git a\nid", "git a\n", "-x"
+    )
+      do: [:text :: String | self deny: (CodexPolicy isCommand: text)]
+    #("just test", "git add *", "./run.sh --x=1", "just")
+      do: [:text :: String | self assert: (CodexPolicy isCommand: text)]
+
+  // --- commands ---
+  testAListedCommandIsAllowed =>
+    self assert: (self allows: "/bin/bash -lc 'just test'")
+    self assert: (self allows: "/bin/bash -c 'just test'")
+    self assert: (self allows: "/usr/bin/zsh -lc 'just test'")
+    self assert: (self allows: "/bin/bash -lc 'git commit -m plain'")
+    self assert: (self allows: "/bin/bash -lc ""git commit -m 'a b' x""")
+    self assert: (self allows: "/bin/bash -lc ""git commit -m \\""a \\\\\\""q\\\\\\""\\""""")
+    self assert: (self allows: "/bin/bash -lc 'git commit'")
+
+  testAnythingElseIsNot =>
+    #(
+      // not listed, or more than is listed
+      "/bin/bash -lc 'just'",
+      "/bin/bash -lc 'just test all'",
+      "/bin/bash -lc 'git push'",
+      "/bin/bash -lc 'git commits'",
+      "/bin/bash -lc id",
+      // more than one command, or an expansion
+      "/bin/bash -lc 'just test; id'",
+      "/bin/bash -lc 'just test && id'",
+      "/bin/bash -lc 'just test | id'",
+      "/bin/bash -lc 'just test & id'",
+      "/bin/bash -lc 'just test\nid'",
+      "/bin/bash -lc 'git commit -m $(id)'",
+      "/bin/bash -lc 'git commit -m `id`'",
+      "/bin/bash -lc 'git commit -m <(id)'",
+      "/bin/bash -lc 'git commit > x'",
+      "/bin/bash -lc 'git commit *'",
+      "/bin/bash -lc 'git commit ~'",
+      "/bin/bash -lc 'git commit \{a,b}'",
+      "/bin/bash -lc 'git commit #x'",
+      "/bin/bash -lc 'A=1 just test'",
+      "/bin/bash -lc 'git commit =id'",
+      "/bin/bash -lc 'git\tcommit'",
+      "/bin/bash -lc ""git commit -m \\""\\$(id)\\""""",
+      "/bin/bash -lc ""git commit -m \\""\\`id\\`\\""""",
+      "/bin/bash -lc ""git commit -m 'a'\\\\''b'""",
+      // quotes that don't close
+      "/bin/bash -lc ""git commit -m 'a""",
+      "/bin/bash -lc 'just test",
+      // another shell, or something before or after
+      "/w/evil.sh -lc 'just test'",
+      "bash -lc 'just test'",
+      "/bin/bash -ic 'just test'",
+      "/bin/bash --rcfile x -lc 'just test'",
+      "/bin/bash -lc 'just test' x",
+      "just test",
+      "",
+      "C:/Windows/powershell.exe -Command 'just test'"
+    ) do: [:line :: String | self deny: (self allows: line)]
+
+  /// A combining mark after a quote is one character with it to a reader, but
+  /// the shell sees the quote.
+  testAQuoteWithACombiningMarkStillCloses =>
+    mark :: String := (Json parse: """\\u0301""") unwrap
+    self deny: (self allows: "/bin/bash -lc ""git commit -m 'a'" ++ mark ++ "; id; 'b'""")
+
+  testAVeryLongCommandIsDeniedAndNotAnError =>
+    self deny: (self allows: "/bin/bash -lc 'git commit " ++ ("a " repeat: 20000) ++ "'")
+    self deny: (self allows: "/bin/bash -lc 'git commit " ++ ("""" repeat: 9001) ++ "'")
+
+  testACommandIsAllowedInTheWorkspaceOnly =>
+    policy := self policy
+    #("/w/sub", "/", "/w/", "", nil) do: [:cwd |
+      self deny: (policy
+        allowsCommand: #{"command" => "/bin/bash -lc 'just test'", "cwd" => cwd}
+        workspace: "/w"
+      )
+    ]
+    self deny: (policy allowsCommand: #{"command" => "/bin/bash -lc 'just test'"} workspace: "/w")
+    self deny: (policy allowsCommand: #{"command" => nil, "cwd" => "/w"} workspace: "/w")
+
+  testInputForARunningCommandAndHostsAreNotCommands =>
+    params :: Dictionary := #{"command" => "/bin/bash -lc 'just test'", "cwd" => "/w"}
+    self assert: (self policy allowsCommand: (params at: "kind" put: "command") workspace: "/w")
+    self deny: (self policy allowsCommand: (params at: "kind" put: "writeStdin") workspace: "/w")
+    host := params at: "networkApprovalContext" put: #{"host" => "example.com"}
+    self deny: (self policy allowsCommand: host workspace: "/w")
+
+  testNothingIsAllowedByDefault =>
+    params := #{"command" => "/bin/bash -lc 'just test'", "cwd" => "/w"}
+    self deny: (CodexPolicy new allowsCommand: params workspace: "/w")
+    self deny: (CodexPolicy new allowsMcpTool: "t" server: "s")
+
+  // --- MCP tools ---
+  testMcpToolsAreComparedWithTheWholeName =>
+    policy := CodexPolicy new withAllowedMcpTools: #("mcp__linear__get", "mcp__my_docs")
+    self assert: (policy allowsMcpTool: "get" server: "linear")
+    self deny: (policy allowsMcpTool: "get_all" server: "linear")
+    self deny: (policy allowsMcpTool: "get" server: "linear2")
+    // `_` stands for what a tool's name can't have.
+    self assert: (policy allowsMcpTool: "any" server: "my.docs")
+
+  // --- Codex's own files ---
+  testRulesInTheHomeOfCodexAreAnObjection =>
+    dir := (File absolutePath: "target/bt-test-tmp/codex-policy-home") unwrap
+    File deleteAll: dir
+    (File mkdirAll: dir ++ "/rules") unwrap
+    self assert: (CodexPolicy objectionToHome: dir) equals: nil
+    (File writeAll: dir ++ "/rules/default.rules" contents: "") unwrap
+    self assert: ((CodexPolicy objectionToHome: dir) includesSubstring: "codex has rules")
+    File deleteAll: dir
+    self assert: ((CodexPolicy objectionToHome: dir) includesSubstring: "can't be read")
+    self assert: ((CodexPolicy objectionToHome: nil) includesSubstring: "does not say where")
+
+  // --- helpers ---
+  policy -> CodexPolicy =>
+    CodexPolicy new withAllowedCommands: #("just test", "git commit *")
+
+  allows: line :: String -> Boolean =>
+    self policy allowsCommand: #{"command" => line, "cwd" => "/w"} workspace: "/w"

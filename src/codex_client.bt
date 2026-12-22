@@ -7,10 +7,15 @@
 ///
 /// Uses helper methods (launch, sendRequest:params:, etc.) for protocol steps.
 ///
-/// Rights: there is no permission policy here. Every turn is sent with the
-/// sandbox policy `dangerFullAccess`, and every approval the app-server asks for
-/// is given, so the agent can do whatever this node's user can. Nothing in the
-/// config narrows that; run it only where that is acceptable.
+/// Rights: by default the agent's commands run in Codex's sandbox, where they
+/// can write in the workspace only and have no network, and everything the
+/// app-server asks for is denied. "sandbox", "approvalPolicy", "allowedCommands"
+/// and "allowedMcpTools" change that; see `CodexPolicy` and the README, "What an
+/// agent may do". Each denial is an event with the method "permission_denied".
+///
+/// Unless the sandbox is "danger-full-access", Codex's own configuration files
+/// can't widen this: what could is overridden for the thread, and a session
+/// whose Codex can't be held to it doesn't start ("unsafe_configuration").
 ///
 /// Failures: a `turn/completed` whose `turn.status` is "failed" or
 /// "interrupted" is an error, as is a JSON-RPC error answer to a request.
@@ -23,14 +28,12 @@
 /// "resume_unsupported". The server names the thread in its answer, so both a
 /// started and a resumed session are confirmed.
 ///
-/// Config is a plain Dictionary (no host-app config coupling, so this
-/// file moves between packages unchanged). Keys, all optional:
-/// "command" (default "codex app-server"), "readTimeoutMs" (default
-/// 5000), "resumeSessionId", plus the per-session options of SessionOptions: "model",
-/// "reasoning" (turn `effort`), "systemPrompt" (`developerInstructions`),
-/// "mcpServers" (`config.mcp_servers`), "env" (set on the
-/// app-server process, never put on its command line) and "cleanEnv" ("env" is
-/// then the whole environment; see SessionOptions).
+/// Config is a plain Dictionary (no host-app config coupling, so this file moves between packages
+/// unchanged). Keys, all optional: "command" (default "codex app-server"), "readTimeoutMs" (default
+/// 5000), "resumeSessionId", the four of `CodexPolicy`, plus the per-session options of
+/// SessionOptions: "model", "reasoning" (turn `effort`), "systemPrompt" (`developerInstructions`),
+/// "mcpServers" (`config.mcp_servers`), "env" (set on the app-server process, never put on its
+/// command line) and "cleanEnv" ("env" is then the whole environment; see SessionOptions).
 ///
 /// The command line is run by a shell: a login `bash`, or with "cleanEnv" one
 /// that reads no profile or rc file (`cmd /d` on Windows, without AutoRun), as
@@ -53,6 +56,8 @@ typed Actor subclass: CodexClient
   state: mcpServers :: Dictionary = #{}
   state: env :: Dictionary = #{}
   state: cleanEnv :: Boolean = false
+  /// What the agent may do, or what is wrong with the options that say so.
+  state: policy :: Result(CodexPolicy, String) = (Result ok: CodexPolicy new)
   state: threadId :: String | Nil = nil
   state: transcript :: String | Nil = nil
   state: usage :: Dictionary = #{"input" => 0, "output" => 0, "total" => 0}
@@ -65,14 +70,18 @@ typed Actor subclass: CodexClient
   state: unreadLines :: Integer = 0
 
   class secretState -> List(Symbol) =>
-    #(#env, #mcpServers, #turnMessage, #lastMessage)
+    #(#env, #mcpServers, #policy, #turnMessage, #lastMessage)
 
   /// Messages that carry agent output, or answer `mcpServers`.
   class secretSelectors -> List(Symbol) =>
     #(
       #settings, #startSession, #handleStreamMessage:, #streamStep, #readResponse:timeout:,
       #emitEvent:, #sendJson:, #sendRequest:params:, #nextRequest:params:, #startRequest:params:,
-      #secrets, #writeAtStart:, #sendNotification:params:, #noteUnread:, #redacted:, #inputRequired:
+      #secrets, #writeAtStart:, #sendNotification:params:, #noteUnread:, #redacted:,
+      #inputRequired:, #answerRequest:, #commandApproval:, #fileChangeApproval:,
+      #permissionsApproval:, #elicitation:, #mcpToolApproval:server:tool:, #refuseUnknown:,
+      #approve:with:, #deny:with:tool:input:, #startThread:, #resumeThread:settings:,
+      #checkedSettings:, #unapplied:, #activePolicy
     )
 
   /// Spawns a new CodexClient actor bound to the given workspace directory.
@@ -80,14 +89,14 @@ typed Actor subclass: CodexClient
   /// `onEvent` gets the app-server's messages as they are, under "raw". They are
   /// agent output and codex's own error texts, so they can hold secrets, the
   /// ends of a rejected API key included: don't log or show them as they are.
-  /// Only the request for user input that ends a turn is without the session's
-  /// secrets.
+  /// Only the requests that are approved or denied here, and the one for user
+  /// input that ends a turn, are without the session's secrets.
   class start: workspacePath :: String
       config: config :: Dictionary
       onEvent: callback :: Block(Dictionary, Object) | Nil -> CodexClient =>
     settings := self settingsFrom: config
     self spawnWith: (settings
-      |> at: #workspacePath put: workspacePath
+      |> at: #workspacePath put: ((File absolutePath: workspacePath) valueOr: workspacePath)
       |> at: #onEvent put: callback
       |> at: #nextId put: 1
     )
@@ -115,10 +124,17 @@ typed Actor subclass: CodexClient
       #systemPrompt => systemPrompt,
       #mcpServers => (mcpServers ifNil: [#{}]),
       #env => (env ifNil: [#{}]),
-      #cleanEnv => (cleanEnv ifNil: [false])
+      #cleanEnv => (cleanEnv ifNil: [false]),
+      #policy => (CodexPolicy fromConfig: config)
     }
 
-  /// `thread/start` params for a workspace and the per-session options.
+  /// The policy in `settings`; the default one if there is none.
+  class policyIn: settings :: Dictionary -> CodexPolicy =>
+    settings at: #policy ifAbsent: [CodexPolicy new]
+
+  /// `thread/start` params for a workspace and the per-session options. Unless
+  /// the policy is full access they also shut out what Codex's own files could
+  /// allow, `#found` being what those name (see `CodexPolicy threadConfig:...`).
   class threadStartParams: settings :: Dictionary cwd: cwd :: String -> Dictionary =>
     params :: Dictionary := #{"cwd" => cwd}
     model := settings at: #model ifAbsent: [nil]
@@ -126,8 +142,14 @@ typed Actor subclass: CodexClient
     prompt := settings at: #systemPrompt ifAbsent: [nil]
     prompt isNil ifFalse: [params := params at: "developerInstructions" put: prompt]
     servers :: Dictionary := settings at: #mcpServers ifAbsent: [#{}]
-    servers isEmpty ifFalse: [params := params at: "config" put: #{"mcp_servers" => servers}]
-    params
+    policy := self policyIn: settings
+    policy isFullAccess ifTrue: [
+      servers isEmpty ifFalse: [params := params at: "config" put: #{"mcp_servers" => servers}]
+      ^params
+    ]
+    found :: Dictionary := settings at: #found ifAbsent: [#{}]
+    params merge: policy threadSettings
+      |> at: "config" put: (CodexPolicy threadConfig: found mcpServers: servers)
 
   /// `thread/resume` params: the thread, and what `thread/start` would set.
   /// The thread's past turns are not asked for.
@@ -148,18 +170,22 @@ typed Actor subclass: CodexClient
       or: [text includesSubstring: "Method not found"]
 
   /// `turn/start` params for a prompt, adding the reasoning `effort` and the
-  /// session's `model` when set.
+  /// session's `model` when set. The policy goes with every turn, as Codex would
+  /// else take what the thread or its own files say.
   class turnStartParams: settings :: Dictionary
       threadId: threadId :: String
       prompt: prompt :: String
       title: title :: String
       cwd: cwd :: String -> Dictionary =>
+    policy := self policyIn: settings
     params :: Dictionary := #{
       "threadId" => threadId,
       "input" => #(#{"type" => "text", "text" => prompt}),
       "cwd" => cwd,
       "title" => title,
-      "sandboxPolicy" => #{"type" => "dangerFullAccess"}
+      "sandboxPolicy" => policy sandboxPolicy,
+      "approvalPolicy" => policy approvalPolicy,
+      "approvalsReviewer" => "user"
     }
     reasoning := settings at: #reasoning ifAbsent: [nil]
     reasoning isNil ifFalse: [params := params at: "effort" put: reasoning]
@@ -263,8 +289,9 @@ typed Actor subclass: CodexClient
     #(
       "thread/started", "thread/tokenUsage/updated", "turn/started", "turn/completed",
       "turn/failed", "turn/cancelled", "item/started", "item/completed", "item/agentMessage/delta",
-      "item/approval/request", "item/commandExecution/requestApproval",
-      "item/fileChange/requestApproval", "item/tool/requestUserInput", "item/tool/call"
+      "item/commandExecution/requestApproval", "item/fileChange/requestApproval",
+      "item/permissions/requestApproval", "mcpServer/elicitation/request",
+      "item/tool/requestUserInput", "item/tool/call"
     )
 
   class logMethod: method :: Object -> String =>
@@ -343,14 +370,47 @@ typed Actor subclass: CodexClient
   /// the thread's running total.
   class usageScope -> AgentUsageScope => #session
 
+  /// The answer to an elicitation that isn't accepted.
+  class declined -> Dictionary =>
+    #{"action" => "decline", "content" => nil, "_meta" => nil}
+
+  /// The "raw" of the event for a denied request. But for "method" it has the
+  /// fields of the one of `ClaudeBackend`. `toolUseId` is Codex's item id, or
+  /// nil if the request has none.
+  class deniedEvent: tool :: String
+      toolUseId: toolUseId :: Object
+      input: input :: Object -> Dictionary =>
+    #{
+      "method" => "permission_denied",
+      "type" => "permission_denied",
+      "tool_name" => tool,
+      "tool_use_id" => toolUseId,
+      "tool_input" => input
+    }
+
+  /// Those `names` that `params` has a value for.
+  class fields: names :: List(String) of: params :: Dictionary -> Dictionary =>
+    names
+      inject: #{}
+      into: [:found :: Dictionary :name |
+        value := params at: name ifAbsent: [nil]
+        value isNil ifTrue: [found] ifFalse: [found at: name put: value]
+      ]
+
   /// The session settings held by this client, as `threadStartParams:` reads them.
   settings -> Dictionary =>
     #{
       #model => self.model,
       #reasoning => self.reasoning,
       #systemPrompt => self.systemPrompt,
-      #mcpServers => self.mcpServers
+      #mcpServers => self.mcpServers,
+      #policy => self activePolicy
     }
+
+  /// The policy of this session. One that isn't valid never starts, and allows
+  /// nothing.
+  activePolicy -> CodexPolicy =>
+    self.policy valueOr: (CodexPolicy new withSandbox: "read-only")
 
   // --- Subprocess lifecycle ---
   terminate: _reason :: Object -> Nil => self stopProcess
@@ -451,17 +511,19 @@ typed Actor subclass: CodexClient
       ^self readUntilResponse: expectedId deadline: deadline
     ]
     #{?"id" => msgId, ?"method" => method} := parsedMsg
-    msgId == expectedId ifTrue: [^self answerTo: parsedMsg]
-    // Notification or different response — emit as event
+    // A message with a `method` is the server's own, whatever its id.
+    (method isNil and: [msgId == expectedId]) ifTrue: [^self answerTo: parsedMsg]
+    // Notification, request or different response
     Logger debug: "codex event: " ++ (CodexClient logMethod: method)
-    self emitEvent: parsedMsg
+    (method isNil or: [msgId isNil])
+      ifTrue: [self emitEvent: parsedMsg]
+      ifFalse: [self answerRequest: parsedMsg]
     self readUntilResponse: expectedId deadline: deadline
 
-  /// The response to our request, or the error it carries. A message with a
-  /// `method` is the server's own request, whatever its id.
+  /// The response to our request, or the error it carries.
   answerTo: msg :: Dictionary -> Result(Dictionary, CodexError) =>
-    #{?"error" => error, ?"method" => method} := msg
-    (error =:= nil or: [method =/= nil])
+    #{?"error" => error} := msg
+    error =:= nil
       ifTrue: [Result ok: msg]
       ifFalse: [Result error: (CodexError requestFailed: (self cleanError: error))]
 
@@ -494,6 +556,7 @@ typed Actor subclass: CodexClient
   startSession -> Result(Dictionary, AgentError) =>
     Logger info: "codex session starting" metadata: #{"workspace" => self.workspacePath}
 
+    self.policy isError ifTrue: [^Result error: (CodexError invalidOption: self.policy error)]
     launchResult := self launch
     launchResult isError ifTrue: [^launchResult]
     [self handshake]
@@ -522,9 +585,62 @@ typed Actor subclass: CodexClient
     // Step 2: initialized notification
     self writeAtStart: #{"method" => "initialized", "params" => #{}}
 
-    // Step 3: open the thread
+    // Step 3: see what Codex's own files could allow
+    home := (CodexClient objectOr: (initResp unwrap at: "result" ifAbsent: [nil]))
+      at: "codexHome"
+      ifAbsent: [nil]
+    checked := self checkedSettings: home
+    checked isError ifTrue: [
+      Logger error: "codex can't be confined" metadata: #{"error" => checked error kind}
+      self stopProcess
+      ^checked
+    ]
+
+    // Step 4: open the thread
     resumeId := self.resumeSessionId
-    resumeId isNil ifTrue: [self startThread] ifFalse: [self resumeThread: resumeId]
+    resumeId isNil
+      ifTrue: [self startThread: checked unwrap]
+      ifFalse: [self resumeThread: resumeId settings: checked unwrap]
+
+  /// The settings to open the thread with. Unless the policy is full access they
+  /// have what Codex's own files name under `#found`; an error if those files
+  /// hold something that can't be overridden.
+  checkedSettings: home :: Object -> Result(Dictionary, AgentError) =>
+    settings := self settings
+    self activePolicy isFullAccess ifTrue: [^Result ok: settings]
+    objection := CodexPolicy objectionToHome: home
+    objection isNil ifFalse: [^Result error: (CodexError unsafeConfiguration: objection)]
+    // Without a `cwd`, as the workspace's own files are not to be obeyed at all.
+    requestId := self startRequest: "config/read" params: #{}
+    response := self readResponse: requestId timeout: self.readTimeoutMs
+    response isError
+      ifTrue: [^Result error: (CodexError startupFailed: "config/read" detail: response error)]
+    result := response unwrap at: "result" ifAbsent: [nil]
+    result match: [
+      #{"config" => config :: Dictionary} -> config;
+      _ ->
+        (^Result
+          error: (CodexError unsafeConfiguration: "codex does not say what its configuration is")
+        )
+    ]
+    found := CodexPolicy namesIn: (CodexClient objectOr: result)
+    foreign :: List := found at: "mcpServers"
+    (foreign anySatisfy: [:name :: String | self.mcpServers includesKey: name]) ifTrue: [
+      ^Result error: (CodexError unsafeConfiguration: "an MCP server of this session is also in codex's own configuration, which would be merged with it. Give it another name"
+      )
+    ]
+    Result ok: (settings at: #found put: found)
+
+  /// Why the thread in `response` can't be used, or nil: Codex says that it
+  /// doesn't have the sandbox and approvals it was opened with.
+  unapplied: response :: Dictionary -> CodexError | Nil =>
+    policy := self activePolicy
+    policy isFullAccess ifTrue: [^nil]
+    (policy isAppliedIn: (CodexClient objectOr: (response at: "result" ifAbsent: [nil])))
+      ifTrue: [^nil]
+    Logger error: "codex did not take the sandbox and approvals"
+    self stopProcess
+    CodexError unsafeConfiguration: "codex did not take the sandbox and approvals it was given"
 
   /// Sends a request of the handshake and answers its id.
   startRequest: method :: String params: params :: Dictionary -> Integer =>
@@ -540,16 +656,18 @@ typed Actor subclass: CodexClient
     [self.proc writeLine: line] on: Error do: [:_e | Logger warn: "codex did not take a message"]
     nil
 
-  startThread -> Result(Dictionary, AgentError) =>
+  startThread: settings :: Dictionary -> Result(Dictionary, AgentError) =>
     threadReqId := self
       startRequest: "thread/start"
-      params: (CodexClient threadStartParams: self settings cwd: self.workspacePath)
+      params: (CodexClient threadStartParams: settings cwd: self.workspacePath)
     threadResp := self readResponse: threadReqId timeout: self.readTimeoutMs
     threadResp isError ifTrue: [
       Logger error: "codex thread/start failed" metadata: #{"error" => threadResp error kind}
       self stopProcess
       ^Result error: (CodexError startupFailed: "thread/start" detail: threadResp error)
     ]
+    unapplied := self unapplied: threadResp unwrap
+    unapplied isNil ifFalse: [^Result error: unapplied]
     threadResp map: [:threadData |
       thread := CodexClient threadOf: threadData
       tid := thread at: "id" ifAbsent: [nil]
@@ -559,16 +677,15 @@ typed Actor subclass: CodexClient
       #{"threadId" => tid, "confirmed" => true}
     ]
 
-  resumeThread: resumeId :: String -> Result(Dictionary, AgentError) =>
+  resumeThread: resumeId :: String
+      settings: settings :: Dictionary -> Result(Dictionary, AgentError) =>
     requestId := self
       startRequest: "thread/resume"
-      params: (CodexClient
-        threadResumeParams: self settings
-        threadId: resumeId
-        cwd: self.workspacePath
-      )
+      params: (CodexClient threadResumeParams: settings threadId: resumeId cwd: self.workspacePath)
     response := self readResponse: requestId timeout: self.readTimeoutMs
     response isError ifTrue: [^self resumeFailed: response error]
+    unapplied := self unapplied: response unwrap
+    unapplied isNil ifFalse: [^Result error: unapplied]
     thread := CodexClient threadOf: response unwrap
     tid := thread at: "id" ifAbsent: [nil]
     tid isNil ifTrue: [^self resumeFailed: (CodexError requestFailed: "the answer names no thread")]
@@ -661,14 +778,127 @@ typed Actor subclass: CodexClient
       "turn/completed" -> (self turnCompleted: msg);
       "turn/failed" -> (self turnFailed: msg);
       "turn/cancelled" -> (self turnCancelled: msg);
-      // Approval requests — auto-approve all types
-      "item/approval/request" -> (self autoApprove: msg);
-      "item/commandExecution/requestApproval" -> (self autoApprove: msg);
-      "item/fileChange/requestApproval" -> (self autoApprove: msg);
       "item/tool/requestUserInput" -> (self inputRequired: msg);
-      "item/tool/call" -> (self rejectToolCall: msg);
-      _ -> (self passThrough: msg method: method)
+      _ ->
+        ((method isNil or: [(msg at: "id" ifAbsent: [nil]) isNil])
+          ifTrue: [self passThrough: msg method: method]
+          ifFalse: [self answerRequest: msg]
+        )
     ]
+
+  // --- Requests of the app-server ---
+
+  /// Answers a request of the app-server, which waits for that, and continues
+  /// streaming (nil). One that isn't known is refused.
+  answerRequest: msg :: Dictionary -> Nil =>
+    (msg at: "method" ifAbsent: [nil]) match: [
+      "item/commandExecution/requestApproval" -> (self commandApproval: msg);
+      "item/fileChange/requestApproval" -> (self fileChangeApproval: msg);
+      "item/permissions/requestApproval" -> (self permissionsApproval: msg);
+      "mcpServer/elicitation/request" -> (self elicitation: msg);
+      "item/tool/call" -> (self rejectToolCall: msg);
+      _ -> (self refuseUnknown: msg)
+    ]
+
+  commandApproval: msg :: Dictionary -> Nil =>
+    params := CodexClient paramsOf: msg
+    (self activePolicy allowsCommand: params workspace: self.workspacePath)
+      ifTrue: [self approve: msg with: #{"decision" => "accept"}]
+      ifFalse: [
+        self
+          deny: msg
+          with: #{"result" => #{"decision" => "decline"}}
+          tool: "exec_command"
+          input: (CodexClient fields: #("command", "cwd", "reason") of: params)
+      ]
+
+  /// A change to files that the sandbox wouldn't let a command make. Codex
+  /// doesn't say in the request which files.
+  fileChangeApproval: msg :: Dictionary -> Nil =>
+    self activePolicy isFullAccess
+      ifTrue: [self approve: msg with: #{"decision" => "accept"}]
+      ifFalse: [
+        self
+          deny: msg
+          with: #{"result" => #{"decision" => "decline"}}
+          tool: "apply_patch"
+          input: (CodexClient fields: #("reason", "grantRoot") of: (CodexClient paramsOf: msg))
+      ]
+
+  /// More rights for the rest of the turn. To deny is to grant none.
+  permissionsApproval: msg :: Dictionary -> Nil =>
+    params := CodexClient paramsOf: msg
+    asked := CodexClient objectOr: (params at: "permissions" ifAbsent: [nil])
+    self activePolicy isFullAccess
+      ifTrue: [self approve: msg with: #{"permissions" => asked, "scope" => "turn"}]
+      ifFalse: [
+        self
+          deny: msg
+          with: #{"result" => #{"permissions" => #{}, "scope" => "turn"}}
+          tool: "request_permissions"
+          input: (CodexClient fields: #("permissions", "reason") of: params)
+      ]
+
+  /// A question from an MCP server, or Codex's own whether a tool may be used.
+  /// Only the latter can be approved: the former is for a person.
+  elicitation: msg :: Dictionary -> Nil =>
+    params := CodexClient paramsOf: msg
+    meta := CodexClient objectOr: (params at: "_meta" ifAbsent: [nil])
+    server := params at: "serverName" ifAbsent: [nil]
+    #{?"codex_approval_kind" => kind, ?"tool_name" => tool} := meta
+    (kind =:= "mcp_tool_call" and: [server class =:= String and: [tool class =:= String]])
+      ifTrue: [self mcpToolApproval: msg server: server tool: tool]
+      ifFalse: [
+        self
+          deny: msg
+          with: #{"result" => CodexClient declined}
+          tool: "mcpServer/elicitation/request"
+          input: (CodexClient fields: #("serverName", "message", "url") of: params)
+      ]
+
+  mcpToolApproval: msg :: Dictionary server: server :: String tool: tool :: String -> Nil =>
+    (self activePolicy allowsMcpTool: tool server: server)
+      ifTrue: [^self approve: msg with: #{"action" => "accept", "content" => #{}, "_meta" => nil}]
+    meta := CodexClient objectOr: ((CodexClient paramsOf: msg) at: "_meta" ifAbsent: [nil])
+    self
+      deny: msg
+      with: #{"result" => CodexClient declined}
+      tool: (CodexPolicy mcpToolName: server tool: tool)
+      input: (CodexClient objectOr: (meta at: "tool_params" ifAbsent: [nil]))
+
+  /// A request this client doesn't know. Without an answer the turn would hang.
+  refuseUnknown: msg :: Dictionary -> Nil =>
+    self
+      deny: msg
+      with: #{"error" => #{"code" => -32601, "message" => "not supported by this client"}}
+      tool: (msg match: [
+        #{"method" => method :: String} -> method;
+        _ -> "unknown"
+      ]
+      )
+      input: (CodexClient paramsOf: msg)
+
+  approve: msg :: Dictionary with: answer :: Dictionary -> Nil =>
+    Logger debug: "codex approving: " ++ (CodexClient logMethod: (msg at: "method" ifAbsent: [nil]))
+    self sendJson: #{"id" => (msg at: "id" ifAbsent: [nil]), "result" => answer}
+    self emitEvent: (self redacted: msg)
+    nil
+
+  /// Sends `answer`, which denies the request, and tells `onEvent` of it. The
+  /// session's secrets are removed, as an agent can put one in a command.
+  deny: msg :: Dictionary
+      with: answer :: Dictionary
+      tool: tool :: String
+      input: input :: Dictionary -> Nil =>
+    Logger debug: "codex denying: " ++ (CodexClient logMethod: (msg at: "method" ifAbsent: [nil]))
+    self sendJson: (answer at: "id" put: (msg at: "id" ifAbsent: [nil]))
+    secrets := self secrets
+    itemId := (CodexClient paramsOf: msg) at: "itemId" ifAbsent: [nil]
+    self emitEvent: (CodexClient
+      deniedEvent: (ErrorText redact: tool secrets: secrets)
+      toolUseId: (ErrorText redactIn: itemId secrets: secrets)
+      input: (ErrorText redactIn: input secrets: secrets)
+    )
 
   /// Result for `turn/completed`, which also ends a failed or interrupted turn
   /// (`params.turn.status`).
@@ -716,14 +946,6 @@ typed Actor subclass: CodexClient
   /// `msg` with the session's secrets removed from all but its `method` and `id`.
   redacted: msg :: Dictionary -> Dictionary =>
     ErrorText redactMessage: msg secrets: self secrets keeping: #("method", "id")
-
-  /// Approves the request and continues streaming (nil).
-  autoApprove: msg :: Dictionary -> Nil =>
-    Logger debug: "codex auto-approving: "
-      ++ (CodexClient logMethod: (msg at: "method" ifAbsent: [nil]))
-    self sendJson: #{"id" => (msg at: "id" ifAbsent: [nil]), "result" => #{"approved" => true}}
-    self emitEvent: msg
-    nil
 
   /// User input required — hard failure.
   inputRequired: msg :: Dictionary -> Result(Dictionary, CodexError) =>
