@@ -36,10 +36,10 @@ Object subclass: ErrorText
     result := self redact: text secrets: secrets
     result size > 2000 ifTrue: [(result take: 2000) ++ "..."] ifFalse: [result]
 
-  /// `text` without any of `secrets` (nor anything shaped like an `sk-` API
-  /// key). Each word and each line of a secret is removed too,
-  /// as a header such as "Bearer TOKEN" may be echoed as the token alone. Words under
-  /// 4 characters are left alone.
+  /// `text` without any of `secrets`, anything shaped like an `sk-` API key, or the key an API says
+  /// it was given (it quotes the key's first and last characters, and the key need not be one the
+  /// session knows). Each word and each line of a secret is removed too, as a header such as
+  /// "Bearer TOKEN" may be echoed as the token alone. Words under 4 characters are left alone.
   class redact: text :: String secrets: secrets :: List -> String =>
     result := text
     secrets do: [:secret |
@@ -51,4 +51,13 @@ Object subclass: ErrorText
         _ -> nil
       ]
     ]
-    result replaceAllRegex: "sk-[A-Za-z0-9_-]\{8,}" with: "[redacted]"
+    result := result replaceAllRegex: "sk-[A-Za-z0-9_-]\{8,}" with: "[redacted]"
+    self redactQuotedKey: result
+
+  /// `text` with whatever follows "Incorrect API key provided:" removed, up to
+  /// where the sentence known to follow it starts, or else the end of the
+  /// line or string. Spaces, line breaks and opening quotes before it are kept.
+  class redactQuotedKey: text :: String -> String =>
+    text
+      replaceAllRegex: "(?i)Incorrect API key provided:[\\s""'\\\\]*\\K[^""\n]*?(?=\\. You can find|, url: |[""\n]|$)"
+      with: "[redacted]"

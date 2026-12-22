@@ -24,6 +24,17 @@ TestCase subclass: StartupFailureTest
   testClaudeSaysItIsNotSignedIn =>
     self assertClaudeSays: "not signed in" for: "Not logged in. Please run /login"
 
+  testClaudeSaysTheKeyWasRejected =>
+    #(
+      "Invalid API key - Fix external API key",
+      "API Error: 401 authentication_error: invalid x-api-key"
+    )
+      do: [:line | self assertClaudeSays: "the API key was rejected" for: line]
+    // A failed turn's text, read as the error shows it.
+    self
+      assert: (ClaudeBackend failureReason: "Invalid API key · Fix external API key")
+      equals: "the API key was rejected"
+
   testClaudeUnknownFailureHasTheExitCodeAndTheText =>
     error := self claudeError: #("something else")
     self

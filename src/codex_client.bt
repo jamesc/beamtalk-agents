@@ -63,6 +63,10 @@ typed Actor subclass: CodexClient
     )
 
   /// Spawns a new CodexClient actor bound to the given workspace directory.
+  ///
+  /// `onEvent` gets the app-server's messages as they are, under "raw". They are
+  /// agent output and codex's own error texts, so they can hold secrets, the
+  /// ends of a rejected API key included: don't log or show them as they are.
   class start: workspacePath :: String
       config: config :: Dictionary
       onEvent: callback :: Block(Dictionary, Object) | Nil -> CodexClient =>
@@ -262,6 +266,11 @@ typed Actor subclass: CodexClient
   /// The kind of failure `stderr` tells of (as worded by codex 0.179.0 and the
   /// shell that runs it), in our own words, so that it can be shown; nil if it
   /// isn't a known one. codex also writes warnings there when all is well.
+  ///
+  /// Reads the text of a failed turn too (an error's `displayString`): a
+  /// signed-out codex and a rejected key fail a turn, not the start. Neither
+  /// gets better by trying again. A 401 alone is not taken for either, as
+  /// something else (an MCP server, say) may have answered it.
   class failureReason: stderr :: String | Nil -> String | Nil =>
     (StderrTail does: stderr say: #("in `mcp_servers"))
       ifTrue: [^"the MCP configuration was not accepted"]
@@ -274,6 +283,12 @@ typed Actor subclass: CodexClient
     )
       ifTrue: [^"a command-line option was not accepted"]
     (StderrTail does: stderr say: #("Not logged in", "codex login")) ifTrue: [^"not signed in"]
+    (StderrTail does: stderr say: #("401")) ifTrue: [
+      (StderrTail does: stderr say: #("Missing bearer or basic authentication"))
+        ifTrue: [^"not signed in"]
+      (StderrTail does: stderr say: #("invalid_api_key", "Incorrect API key provided"))
+        ifTrue: [^"the API key was rejected"]
+    ]
     (StderrTail does: stderr say: #("command not found")) ifTrue: [^"the command was not found"]
     nil
 
@@ -294,6 +309,11 @@ typed Actor subclass: CodexClient
   class threadOf: response :: Dictionary -> Dictionary =>
     result := self objectOr: (response at: "result" ifAbsent: [nil])
     self objectOr: (result at: "thread" ifAbsent: [nil])
+
+  /// The error of a failed turn: `params.turn.error`, else `params.error`.
+  class turnErrorOf: msg :: Dictionary -> Object =>
+    ((self turnOf: msg) at: "error" ifAbsent: [nil])
+      ifNil: [(self paramsOf: msg) at: "error" ifAbsent: [nil]]
 
   /// `params.turn` of a message; missing or null reads as `{}`.
   class turnOf: msg :: Dictionary -> Dictionary =>
@@ -414,10 +434,12 @@ typed Actor subclass: CodexClient
       ifTrue: [Result ok: msg]
       ifFalse: [Result error: (CodexError requestFailed: (self cleanError: error))]
 
-  /// The `message` of an error object, with the session's secrets removed.
+  /// The `message` of an error object (or the error, if it is a string), with
+  /// the session's secrets removed.
   cleanError: error :: Object -> String =>
     text := error match: [
       #{"message" => m :: String} -> m;
+      s :: String -> s;
       _ -> ""
     ]
     ErrorText clean: text secrets: self secrets
@@ -645,14 +667,18 @@ typed Actor subclass: CodexClient
     Result error: (CodexError turnCancelled: (self withTurnError: msg text: text) detail: text)
 
   turnErrorText: msg :: Dictionary -> String =>
-    self cleanError: ((CodexClient turnOf: msg) at: "error" ifAbsent: [nil])
+    self cleanError: (CodexClient turnErrorOf: msg)
 
-  /// `msg` with the turn's error object cut down to the cleaned `text`.
+  /// `msg` with its error objects cut down to the cleaned `text`.
   withTurnError: msg :: Dictionary text: text :: String -> Dictionary =>
-    turn := CodexClient turnOf: msg
-    (turn at: "error" ifAbsent: [nil]) =:= nil ifTrue: [^msg]
+    (CodexClient turnErrorOf: msg) =:= nil ifTrue: [^msg]
+    cut := #{"message" => text}
     params := CodexClient paramsOf: msg
-    msg at: "params" put: (params at: "turn" put: (turn at: "error" put: #{"message" => text}))
+    turn := CodexClient turnOf: msg
+    (turn at: "error" ifAbsent: [nil]) =:= nil
+      ifFalse: [params := params at: "turn" put: (turn at: "error" put: cut)]
+    (params at: "error" ifAbsent: [nil]) =:= nil ifFalse: [params := params at: "error" put: cut]
+    msg at: "params" put: params
 
   /// Approves the request and continues streaming (nil).
   autoApprove: msg :: Dictionary -> Nil =>
