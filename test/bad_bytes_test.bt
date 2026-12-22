@@ -92,14 +92,14 @@ TestCase subclass: BadBytesTest
 
   /// The strings (as UTF-8) and byte values in `parts`, as one binary.
   bytes: parts :: List -> Binary =>
-    (Erlang erlang)
-      list_to_binary: (parts collect: [:part |
-        part match: [
-          s :: String -> ((Erlang unicode) characters_to_binary: s);
-          byte -> #(byte)
-        ]
+    pieces := parts collect: [:part |
+      part match: [
+        s :: String -> ((Erlang unicode) characters_to_binary: s);
+        // Raises on a value that is no byte, which `<<byte>>` would cut to one.
+        byte -> ((Erlang erlang) list_to_binary: #(byte))
       ]
-      )
+    ]
+    pieces inject: <<>> into: [:acc :piece | <<acc/binary, piece/binary>>]
 
   configIn: dir :: String -> Dictionary =>
     command := System osFamily =:= "win32" ifTrue: [dir ++ "/fake.cmd"] ifFalse: [dir ++ "/fake.es"]
