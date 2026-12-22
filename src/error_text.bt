@@ -56,8 +56,8 @@ Object subclass: ErrorText
 
   /// `text` with whatever follows "Incorrect API key provided:" removed, up to
   /// where the sentence known to follow it starts, or else the end of the
-  /// line or string.
+  /// line or string. Spaces, line breaks and opening quotes before it are kept.
   class redactQuotedKey: text :: String -> String =>
     text
-      replaceAllRegex: "(?i)(?<=Incorrect API key provided: )[^""\n]*?(?=\\. You can find|, url: |[""\n]|$)"
+      replaceAllRegex: "(?i)Incorrect API key provided:[\\s""'\\\\]*\\K[^""\n]*?(?=\\. You can find|, url: |[""\n]|$)"
       with: "[redacted]"
