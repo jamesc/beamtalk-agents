@@ -41,3 +41,16 @@ TestCase subclass: SessionOptionsTest
     self assert: result transcript equals: "/t.jsonl"
     self assert: SessionResult new sessionId equals: nil
     self assert: SessionResult new usage equals: #{"input" => 0, "output" => 0, "total" => 0}
+
+  testPrintStringNamesSecretsWithoutTheirValues =>
+    options := SessionOptions new: #{
+      #model => "m",
+      #env => #{"API_KEY" => "PLANTED_ENV"},
+      #mcpServers => #{"linear" => #{"headers" => #{"Authorization" => "PLANTED_MCP"}}}
+    }
+    #(options printString, options displayString, #(options) printString) do: [:text :: String |
+      self deny: (text includesSubstring: "PLANTED")
+      self assert: (text includesSubstring: "API_KEY")
+      self assert: (text includesSubstring: "linear")
+    ]
+    self assert: (options printString includesSubstring: "model: ""m""")
