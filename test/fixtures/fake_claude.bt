@@ -40,5 +40,5 @@ Object subclass: FakeClaude
       ) unwrap
       ^dir ++ "/fake.cmd"
     ]
-    Erlang file change_mode: fake mode: 493
+    File setMode: fake mode: 8r755
     fake

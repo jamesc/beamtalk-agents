@@ -34,6 +34,10 @@
 
 ### Fixed
 
+- `SessionOptions` and `CodexPolicy` hide their secrets (`env`, `mcpServers`, the allowed
+  commands) wherever Beamtalk shows them, also in the state or crash report of another
+  actor that holds one. `printString` of a `CodexPolicy` now shows its fields, with
+  `[redacted]` for the commands.
 - Codex didn't understand the answer with which `CodexClient` approved a request,
   and took it for a refusal (seen with 0.179.0). Approvals now work.
 - A request from Codex that `CodexClient` doesn't know, or that came while it waited

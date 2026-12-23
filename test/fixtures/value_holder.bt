@@ -1,0 +1,6 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// ValueHolder — an actor that holds a value and doesn't know that it has secrets.
+Actor subclass: ValueHolder
+  state: held = nil

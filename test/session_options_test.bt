@@ -55,6 +55,26 @@ TestCase subclass: SessionOptionsTest
     ]
     self assert: (options printString includesSubstring: "model: ""m""")
 
+  /// Wherever the values are, also in the state of somebody else's actor.
+  testStatusReportsHideTheSecretsOfValues =>
+    options := SessionOptions new: #{
+      #env => #{"API_KEY" => "PLANTED_ENV"},
+      #mcpServers => #{"linear" => #{"headers" => #{"Authorization" => "PLANTED_MCP"}}}
+    }
+    policy := CodexPolicy new withAllowedCommands: #("deploy PLANTED_COMMAND")
+    #(options, policy) do: [:value |
+      holder := ValueHolder spawnWith: #{#held => value}
+      // In full: printing it here would cut what is nested so deep.
+      whole := Erlang io_lib format: "~0tp" data: #(Erlang sys get_status: holder pid)
+      status :: String := Erlang unicode characters_to_binary: whole
+      holder stop
+      self assert: (status includesSubstring: "[redacted]")
+      self deny: (status includesSubstring: "PLANTED")
+    ]
+    self assert: (policy printString includesSubstring: "[redacted]")
+    self assert: (policy printString includesSubstring: "workspace-write")
+    self deny: (#(policy) printString includesSubstring: "PLANTED")
+
   testSessionResultTextIsReadButNotPrinted =>
     bare := SessionResult sessionId: "s" usage: #{} transcript: nil
     self assert: bare text equals: nil

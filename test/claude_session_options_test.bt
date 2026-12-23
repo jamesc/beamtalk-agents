@@ -70,7 +70,7 @@ TestCase subclass: ClaudeSessionOptionsTest
     File
       writeAll: script
       contents: "#!/bin/sh\necho ""env=$SECRET_X path=$PATH argv=$*"" > ""$(dirname ""$0"")/out.txt""\n"
-    Erlang file change_mode: script mode: 493
+    File setMode: script mode: 8r755
     backend := ClaudeBackend
       start: dir
       config: #{"command" => script, "env" => #{"SECRET_X" => "s3cret"}}

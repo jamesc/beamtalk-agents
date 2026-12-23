@@ -29,6 +29,9 @@ typed Value subclass: CodexPolicy
   field: allowedCommands :: List(String) = #()
   field: allowedMcpTools :: List(String) = #()
 
+  /// A command could hold a token.
+  class secretFields -> List(Symbol) => #(#allowedCommands)
+
   /// The policy a backend config asks for, or what is wrong with it. A key that
   /// is missing or nil takes its default. The text names the key only: a value
   /// could hold a secret.
@@ -327,9 +330,3 @@ typed Value subclass: CodexPolicy
       (self.allowedMcpTools includes: (CodexPolicy mcpToolName: server tool: nil))
         or: [self.allowedMcpTools includes: (CodexPolicy mcpToolName: server tool: tool)]
     ]
-
-  /// Without the commands, since one could hold a token.
-  printString -> String =>
-    "a CodexPolicy({self.sandbox}, {self.approvalPolicy})"
-
-  displayString -> String => self printString

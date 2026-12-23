@@ -192,7 +192,7 @@ TestCase subclass: SessionTextTest
         dir ++ "/fake.cmd"
       ]
       ifFalse: [
-        Erlang file change_mode: dir ++ "/fake.es" mode: 493
+        File setMode: dir ++ "/fake.es" mode: 8r755
         dir ++ "/fake.es"
       ]
     client := CodexClient
