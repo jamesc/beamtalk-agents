@@ -41,7 +41,7 @@ Object subclass: CliProcess
 
   /// Starts `command` in `dir`. A failure is an error of `errorClass` (see
   /// ClaudeError and CodexError): "invalid_environment" for a clean environment
-  /// without a `PATH`, which starts nothing, and "not_found" otherwise.
+  /// without a `PATH`, which starts nothing, and otherwise that of `failure:errorClass:`.
   ///
   /// A missing `PATH` is refused rather than left to the system: a shell and
   /// the OS each have a default of their own, so another program than the one
@@ -64,6 +64,18 @@ Object subclass: CliProcess
     ]
       on: Error
       // Not logged: the message may repeat the arguments or environment.
-      do: [:e | ^Result error: (errorClass notFound: e message)]
-    opened isError ifTrue: [^Result error: (errorClass notFound: opened error displayString)]
+      do: [:e | ^Result error: (self failure: e errorClass: errorClass)]
+    opened isError ifTrue: [^Result error: (self failure: opened error errorClass: errorClass)]
     Result ok: opened unwrap
+
+  /// The error for `e`, with which a program could not be started: "not_found" only if
+  /// there is no such program, else "cannot_start". Its `reason` is that of `e`.
+  class failure: e :: Error
+      errorClass: errorClass :: ClaudeError class | CodexError class -> AgentError =>
+    given := e reason
+    given isNil ifTrue: [^errorClass cannotStart: e message reason: nil]
+    given match: [
+      #not_found -> errorClass notFound: e message;
+      reason :: Symbol -> errorClass cannotStart: e message reason: reason;
+      _ -> errorClass cannotStart: e message reason: nil
+    ]
