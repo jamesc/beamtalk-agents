@@ -15,9 +15,9 @@ Object subclass: PrivateFile
     written := Result tryDo: [
       (File mkdir: dir) unwrap
       // The directory is closed to others before the file exists in it.
-      (Erlang file change_mode: dir mode: 448) unwrap
+      self close: dir mode: 8r700
       (File writeAll: path contents: contents) unwrap
-      (Erlang file change_mode: path mode: 384) unwrap
+      self close: path mode: 8r600
       // Best effort: a failed sweep must not fail this write. The new
       // directory's owner is this user.
       Result
@@ -30,7 +30,14 @@ Object subclass: PrivateFile
   /// Deletes a file `write:` made, with its directory. Safe to call twice.
   class remove: path :: String -> Nil =>
     File delete: path
-    Erlang file del_dir: (Erlang filename dirname: path)
+    dir :: String := Erlang filename dirname: path
+    File delete: dir
+    nil
+
+  /// Keeps others from `path`. Windows has no such modes; there the temporary
+  /// directory is the user's own.
+  class close: path :: String mode: mode :: Integer -> Nil =>
+    System osFamily =:= "win32" ifFalse: [(File setMode: path mode: mode) unwrap]
     nil
 
   /// The numeric owner of `path` itself (a link is not followed); 0 on Windows.
@@ -48,9 +55,8 @@ Object subclass: PrivateFile
         dir := root ++ "/" ++ name
         // Another process may remove it while we look.
         Result tryDo: [
-          info := (Erlang file read_link_info: dir) unwrap
           age := DateTime now asTimestamp - (File lastModified: dir) unwrap asTimestamp
-          ((Erlang erlang element: 3 with: info) =:= #directory
+          ((File entryType: dir) unwrap =:= #directory
             and: [(self ownerOf: dir) =:= owner and: [age > seconds]]
           )
             ifTrue: [self remove: dir ++ "/private.json"]

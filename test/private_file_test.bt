@@ -10,7 +10,7 @@ TestCase subclass: PrivateFileTest
     root := self freshRoot: "stale"
     dir := self leftoverIn: root named: "beamtalk-agents-" ++ Uuid v4 asString
     PrivateFile removeStaleIn: root owner: (PrivateFile ownerOf: root) olderThan: -1
-    self deny: (File exists: dir)
+    self deny: (File isDirectory: dir)
 
   testKeepsARecentDirectory =>
     root := self freshRoot: "recent"
@@ -42,10 +42,27 @@ TestCase subclass: PrivateFileTest
   testWriteStillAnswersANewFile =>
     path := (PrivateFile write: "\{}") unwrap
     self assert: (File readAll: path) unwrap equals: "\{}"
+    System osFamily =:= "win32" ifFalse: [
+      self assert: (File info: path) unwrap mode equals: 8r600
+      self assert: (File info: (self dirOf: path)) unwrap mode equals: 8r700
+    ]
     PrivateFile remove: path
     self deny: (File exists: path)
+    self deny: (File isDirectory: (self dirOf: path))
+
+  testKeepsWhatALinkPointsTo =>
+    System osFamily =:= "win32" ifTrue: [^self]
+    root := self freshRoot: "link"
+    target := self leftoverIn: root named: "elsewhere"
+    link := root ++ "/beamtalk-agents-" ++ Uuid v4 asString
+    (File makeSymlink: link to: target) unwrap
+    PrivateFile removeStaleIn: root owner: (PrivateFile ownerOf: root) olderThan: -1
+    self assert: (File exists: target ++ "/private.json")
+    self assert: (File isSymlink: link)
 
   // --- helpers ---
+  dirOf: path => path take: path size - "/private.json" size
+
   freshRoot: name :: String -> String =>
     root := (File absolutePath: "target/bt-test-tmp/private-" ++ name) unwrap
     File deleteAll: root

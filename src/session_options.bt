@@ -14,9 +14,9 @@
 ///   (required), `HOME` and whatever else the CLI needs to run and find its
 ///   login (see the README, "A clean environment"). False by default.
 ///
-/// Both backends keep `env` and `mcpServers` out of status and crash reports,
-/// and neither puts them on a command line. `printString` shows only their
-/// names; the values are still there to any code that reads the fields.
+/// Both backends keep `env` and `mcpServers` out of status and crash reports, and neither puts them
+/// on a command line. Other actors' reports hide them too (`secretFields`), and `printString` shows
+/// only their names; the values are still there to any code that reads the fields.
 ///
 /// `applyTo:` merges the options into a backend config dictionary under the
 /// keys "model", "reasoning", "systemPrompt", "mcpServers", "env" and
@@ -29,6 +29,8 @@ typed Value subclass: SessionOptions
   field: mcpServers :: Dictionary = #{}
   field: env :: Dictionary = #{}
   field: cleanEnv :: Boolean = false
+
+  class secretFields -> List(Symbol) => #(#mcpServers, #env)
 
   /// Every option but `cleanEnv`, which is false.
   class model: model :: String | Nil

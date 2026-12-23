@@ -201,7 +201,7 @@ TestCase subclass: UnreadableLinesTest
       ifTrue: [
         File writeAll: dir ++ "/fake.cmd" contents: "@echo off\r\nescript ""%~dp0fake.es"" %*\r\n"
       ]
-      ifFalse: [(Erlang file) change_mode: dir ++ "/fake.es" mode: 493]
+      ifFalse: [File setMode: dir ++ "/fake.es" mode: 8r755]
     dir
 
   /// What is logged at warning level or above while `block` runs.

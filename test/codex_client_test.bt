@@ -292,7 +292,7 @@ TestCase subclass: CodexClientTest
         dir ++ "/fake.cmd"
       ]
       ifFalse: [
-        Erlang file change_mode: dir ++ "/fake.es" mode: 493
+        File setMode: dir ++ "/fake.es" mode: 8r755
         dir ++ "/fake.es"
       ]
 
@@ -337,6 +337,6 @@ TestCase subclass: CodexClientTest
       ]
       ifFalse: [
         File writeAll: dir ++ "/fake.es" contents: "#!/usr/bin/env escript\n" ++ source
-        Erlang file change_mode: dir ++ "/fake.es" mode: 493
+        File setMode: dir ++ "/fake.es" mode: 8r755
         dir ++ "/fake.es"
       ]

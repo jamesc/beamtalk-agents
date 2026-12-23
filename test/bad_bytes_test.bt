@@ -137,7 +137,7 @@ TestCase subclass: BadBytesTest
       ifTrue: [
         File writeAll: dir ++ "/fake.cmd" contents: "@echo off\r\nescript ""%~dp0fake.es"" %*\r\n"
       ]
-      ifFalse: [(Erlang file) change_mode: dir ++ "/fake.es" mode: 493]
+      ifFalse: [File setMode: dir ++ "/fake.es" mode: 8r755]
     dir
 
   /// Steps `backend` until the turn ends (bounded: each step blocks at most 1s).
