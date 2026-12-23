@@ -333,3 +333,7 @@ without them: `codex` for `CodexClientIntegrationTest`, `claude` for
 
 `scripts/check_codex_policy.py` runs the real `codex` against hostile settings
 and workspaces, and needs no account. Run it after an update of Codex.
+
+## License
+
+Apache-2.0 -- Copyright 2026 James Casey
