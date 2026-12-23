@@ -17,9 +17,16 @@
   - `startSession` fails with the new kind `unsafe_configuration` if Codex can't be
     held to this. The likeliest reason is a file in `~/.codex/rules`;
     the error names it.
+- **Breaking:** a start that fails has the kind `not_found` only if there is no such
+  program. For a file that can't be executed, or a workspace that isn't there, the kind
+  is `cannot_start`. It was `not_found` for all of them.
 
 ### Added
 
+- `reason` on `ClaudeError` and `CodexError`: why the CLI could not be started, as a
+  Symbol, such as `#not_found`, `#not_executable` or `#bad_directory`; nil for other
+  errors. It needs a build of Beamtalk later than the nightly of 2026-12-22 (c091257):
+  up to that one, such a start ends with exit code -1.
 - `CodexClient` takes `"sandbox"`, `"approvalPolicy"`, `"allowedCommands"` and
   `"allowedMcpTools"` (see the README, "What an agent may do").
 - An event `permission_denied` for each request of Codex that is denied, with the

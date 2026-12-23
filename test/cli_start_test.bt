@@ -1,0 +1,79 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// A CLI that can't be started: only a missing program is `not_found`, and the
+// error has Beamtalk's reason as a Symbol.
+
+TestCase subclass: CliStartTest
+
+  testAMissingProgramIsNotFound =>
+    #("beamtalk-agents-no-such-program", "/nowhere/claude")
+      do: [:command | self assertClaude: command in: self dir fails: "not_found" reason: #not_found]
+
+  testAFileThatIsNotExecutableIsAnotherFailure =>
+    System osFamily =:= "win32" ifTrue: [^self]
+    path := self dir ++ "/plain.txt"
+    (File writeAll: path contents: "x") unwrap
+    self assertClaude: path in: self dir fails: "cannot_start" reason: #not_executable
+
+  testAMissingDirectoryIsAnotherFailure =>
+    program := CodexClient shellProgram
+    gone := self dir ++ "/gone"
+    self assertClaude: program in: gone fails: "cannot_start" reason: #bad_directory
+    client := CodexClient start: gone config: #{"command" => "true"} onEvent: nil
+    error := client startSession error
+    client stop
+    self assert: error fails: "cannot_start" reason: #bad_directory
+
+  // --- The mapping, whatever this build of Beamtalk reports ---
+  testTheReasonOfAStartIsKept =>
+    #(ClaudeError, CodexError) do: [:errors |
+      missing := CliProcess failure: (self raised: #not_found) errorClass: errors
+      self assert: missing class equals: errors
+      self assert: missing kind equals: "not_found"
+      self assert: missing reason equals: #not_found
+      other := CliProcess failure: (self raised: #bad_directory) errorClass: errors
+      self assert: other kind equals: "cannot_start"
+      self assert: other reason equals: #bad_directory
+      self assert: (other displayString includesSubstring: "it broke")
+    ]
+
+  testAReasonThatIsNoSymbolIsLeftOut =>
+    #(nil, "text", #{#a => 1}) do: [:reason |
+      error := CliProcess failure: (self raised: reason) errorClass: ClaudeError
+      self assert: error kind equals: "cannot_start"
+      self assert: error reason equals: nil
+    ]
+
+  testOtherErrorsHaveNoReason =>
+    self assert: (ClaudeError portExit: 1) reason equals: nil
+    self assert: CodexError turnTimeout reason equals: nil
+
+  // --- helpers ---
+  raised: reason =>
+    (Result tryDo: [Error signal: "it broke" reason: reason]) error
+
+  dir =>
+    dir := (File absolutePath: "target/bt-test-tmp/cli-start") unwrap
+    (File mkdirAll: dir) unwrap
+    dir
+
+  assertClaude: command in: dir fails: kind reason: reason =>
+    backend := ClaudeBackend start: dir config: #{"command" => command} onEvent: nil
+    error := backend startSession error
+    backend stop
+    self assert: error fails: kind reason: reason
+
+  /// Up to the nightly c091257 of 22 December 2026, Beamtalk starts such a
+  /// program and has it end with -1.
+  assert: error fails: kind reason: reason =>
+    self reportsStarts ifFalse: [
+      self assert: (error displayString includesSubstring: "exit code -1")
+      ^self
+    ]
+    self assert: error kind equals: kind
+    self assert: error reason equals: reason
+
+  reportsStarts =>
+    [Subprocess open: "beamtalk-agents-no-such-program" args: #()] on: Error do: [:_ | ^true]
+      |> isError

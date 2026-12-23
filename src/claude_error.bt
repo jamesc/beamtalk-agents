@@ -12,8 +12,13 @@ typed AgentError subclass: ClaudeError
   field: message :: Dictionary | Nil = nil
   field: tool :: String | Nil = nil
 
+  /// There is no such program.
   class notFound: detail :: String -> ClaudeError =>
-    self new: #{#kind => "not_found", #detail => detail}
+    self new: #{#kind => "not_found", #detail => detail, #reason => #not_found}
+
+  /// The CLI is there, or may be, but could not be started (see `reason`).
+  class cannotStart: detail :: String reason: reason :: Symbol | Nil -> ClaudeError =>
+    self new: #{#kind => "cannot_start", #detail => detail, #reason => reason}
 
   /// The environment given for the CLI can't start it (see `cleanEnv`).
   class invalidEnvironment: detail :: String -> ClaudeError =>

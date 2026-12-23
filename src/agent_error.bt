@@ -19,6 +19,9 @@
 typed Value subclass: AgentError
   field: kind :: String = ""
   field: detail :: Printable | Nil = nil
+  /// Why the CLI could not be started, as Beamtalk names it, such as `#not_found`,
+  /// `#not_executable` or `#bad_directory`. Nil for other errors.
+  field: reason :: Symbol | Nil = nil
   field: stderrBlock :: Block(String) | Nil = nil
 
   /// The error's details for a CLI that exited: the code, and the kind of
