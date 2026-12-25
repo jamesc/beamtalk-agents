@@ -6,8 +6,7 @@ taxonomies on a vendored `TaggedError` base.
 
 ## Requirements
 
-Beamtalk 0.10.0 or later, for `Subprocess open:args:cleanEnv:dir:`. The first
-build that has it is the nightly of 2026-12-22 (c091257).
+Beamtalk 0.10.0 or later (`min-beamtalk`).
 
 ## A clean environment
 
