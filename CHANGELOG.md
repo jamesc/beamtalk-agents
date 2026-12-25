@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+It needs Beamtalk 0.10.0 or later (`min-beamtalk`); 0.9.0 is not supported.
 
 ### Changed
 
@@ -20,17 +22,28 @@
 - **Breaking:** a start that fails has the kind `not_found` only if there is no such
   program. For a file that can't be executed, or a workspace that isn't there, the kind
   is `cannot_start`. It was `not_found` for all of them.
+- **Breaking:** a turn that failed is now answered as an error: a Claude `result`
+  with `is_error`, whatever its subtype, and a Codex turn that failed or was
+  interrupted, or a JSON-RPC error answer.
 
 ### Added
 
+- `SessionOptions`: model, reasoning, system prompt, MCP servers and `env` for one
+  session, for both backends.
+- `cleanEnv`: the CLI's environment is `env` and nothing else.
+- `BackendRegistry`: the backend class for a harness type.
+- `SessionResult`, from `sessionResult`: session id, the last message as `text`,
+  token usage (`usage`, `usageScope`, and Claude's `sessionUsage` with cached and
+  subagent tokens) and the transcript.
+- Claude config keys `"settingSources"`, `"strictMcpConfig"` and `"pluginDirs"`,
+  to keep a workspace's files from widening what the agent may do.
+- An event `permission_denied` for each tool a backend denies.
+- `AgentError stderr`: the last lines a CLI wrote when it ended at the start.
 - `reason` on `ClaudeError` and `CodexError`: why the CLI could not be started, as a
   Symbol, such as `#not_found`, `#not_executable` or `#bad_directory`; nil for other
-  errors. It needs a build of Beamtalk later than the nightly of 2026-12-22 (c091257):
-  up to that one, such a start ends with exit code -1.
+  errors.
 - `CodexClient` takes `"sandbox"`, `"approvalPolicy"`, `"allowedCommands"` and
   `"allowedMcpTools"` (see the README, "What an agent may do").
-- An event `permission_denied` for each request of Codex that is denied, with the
-  fields of the one of `ClaudeBackend`.
 
 ### Fixed
 
@@ -42,3 +55,13 @@
   and took it for a refusal (seen with 0.179.0). Approvals now work.
 - A request from Codex that `CodexClient` doesn't know, or that came while it waited
   for an answer of its own, was left without an answer. It is now refused or answered.
+- `CodexClient startSession` failed every time (`key not found: settings`).
+- `ClaudeBackend startSession` timed out unless a `SessionStart` hook was set up.
+- `resumeSessionId` resumes a Codex thread; an unknown one is `unknown_session`,
+  and no new thread is started in its place. An unknown Claude session is
+  `unknown_session` too.
+- MCP server settings and `env` are kept out of status, crash reports, logs and
+  command lines, and session secrets out of question events and errors.
+- A rejected or missing login is said as such, without the key the CLI quotes.
+- Output that is not UTF-8, or has a lone surrogate escape, no longer fails or
+  hangs a turn.
