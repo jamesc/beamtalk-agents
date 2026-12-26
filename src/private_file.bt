@@ -30,8 +30,7 @@ Object subclass: PrivateFile
   /// Deletes a file `write:` made, with its directory. Safe to call twice.
   class remove: path :: String -> Nil =>
     File delete: path
-    dir :: String := Erlang filename dirname: path
-    File delete: dir
+    File delete: (File parentDirectory: path)
     nil
 
   /// Keeps others from `path`. Windows has no such modes; there the temporary
