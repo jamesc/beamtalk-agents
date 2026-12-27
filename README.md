@@ -246,6 +246,8 @@ The question is an event with the `"method"` `"permission_request"` and this `"r
 - **Claude Code can take a question back**, when its turn was interrupted, say. Then there
   is an event `"permission_withdrawn"` with the same `"request_id"`, `"tool_name"` and
   `"tool_use_id"`.
+- **The end of a turn closes no question**, as a subagent in the background can still wait
+  for the answer.
 - **Both answers are a `Result`.** It is an error of kind `unknown_request` if the question
   isn't open: it was answered or withdrawn, or the session has ended. A denial also gives
   the event under [Refused tools](#refused-tools).

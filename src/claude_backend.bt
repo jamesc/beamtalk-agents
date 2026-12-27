@@ -127,7 +127,8 @@ typed Actor subclass: ClaudeBackend
   state: lastMessage :: String | Nil = nil
 
   /// The questions the caller has not answered, by request id: `#tool`, `#toolUseId`
-  /// and `#input`.
+  /// and `#input`. A `result` leaves them open: a subagent in the background can still
+  /// wait for one, and the CLI withdraws those that it needs no answer to.
   state: questions :: Dictionary = #{}
   /// How long questions were open in this turn, without the time since `waitingSince`.
   state: waitedMs :: Integer = 0

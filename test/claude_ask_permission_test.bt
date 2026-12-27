@@ -281,11 +281,26 @@ TestCase subclass: ClaudeAskPermissionTest
       start: dir
       config: #{"command" => command, "askPermission" => true, "readTimeoutMs" => 4000}
       onEvent: nil
-    self assert: backend startSession unwrap equals: #{"threadId" => "", "confirmed" => false}
-    self assert: backend openPermissionRequests equals: #("r1")
-    self assert: (backend allowPermission: "r1") isOk
-    backend stop
-    File deleteAll: dir
+    [
+      self assert: backend startSession unwrap equals: #{"threadId" => "", "confirmed" => false}
+      self assert: backend openPermissionRequests equals: #("r1")
+      self assert: (backend allowPermission: "r1") isOk
+    ]
+      ensure: [
+        backend stop
+        File deleteAll: dir
+      ]
+
+  testAQuestionOutlastsTheTurn =>
+    self
+      turn: #(self ask: "r1" tool: "Bash", self done)
+      answered: #()
+      config: #{}
+      do: [:backend :seen :dir |
+        self assert: (self outcomeOf: backend) isOk
+        self assert: backend openPermissionRequests equals: #("r1")
+        self assert: (backend allowPermission: "r1") isOk
+      ]
 
   // --- helpers ---
 
