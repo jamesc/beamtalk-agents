@@ -8,9 +8,13 @@
 /// removes this user's directories older than a day.
 Object subclass: PrivateFile
 
-  /// Writes `contents` to a new private file and answers its path.
+  /// Writes `contents` to a new private file in the temporary directory and answers its path.
   class write: contents :: String -> Result(String, Exception) =>
-    dir := File tempDirectory ++ "/beamtalk-agents-" ++ Uuid v4 asString
+    self write: contents in: File tempDirectory
+
+  /// The same under `root`, a directory that is there already.
+  class write: contents :: String in: root :: String -> Result(String, Exception) =>
+    dir := root ++ "/beamtalk-agents-" ++ Uuid v4 asString
     path := dir ++ "/private.json"
     written := Result tryDo: [
       (File mkdir: dir) unwrap
@@ -20,8 +24,7 @@ Object subclass: PrivateFile
       self close: path mode: 8r600
       // Best effort: a failed sweep must not fail this write. The new
       // directory's owner is this user.
-      Result
-        tryDo: [self removeStaleIn: File tempDirectory owner: (self ownerOf: dir) olderThan: 86400]
+      Result tryDo: [self removeStaleIn: root owner: (self ownerOf: dir) olderThan: 86400]
       path
     ]
     written isError ifTrue: [self remove: path]

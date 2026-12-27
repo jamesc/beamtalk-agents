@@ -7,6 +7,9 @@
 - `commandPrefix` in `SessionOptions`, for both backends: words to put before the CLI's
   command, to start it with another program such as `podman run`. Without it nothing
   changes.
+- `"mcpConfigDir"` in the config of `ClaudeBackend`: the directory in which the file with
+  the MCP servers is written, so that it can be mounted in a container. Without it that is
+  the temporary directory, as before.
 
 ## 0.2.0
 
