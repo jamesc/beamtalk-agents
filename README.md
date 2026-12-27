@@ -69,7 +69,9 @@ No shell reads the words. The program has to:
   `podman run`, for example, gives a container only the variables named with `--env NAME`;
 - **let the CLI see its files**: the workspace, its login, and for Claude with
   `mcpServers` the file named after `--mcp-config`. That is written at each start, as
-  `beamtalk-agents-<uuid>/private.json` in this node's temporary directory;
+  `beamtalk-agents-<uuid>/private.json` in this node's temporary directory, or in the
+  directory given as `"mcpConfigDir"`. The words are fixed before the file has its name, so
+  give a container that directory, under the same path. Reading it is enough;
 - **end what it started when it is ended.** Stopping a session ends the process group of
   the program, and nothing outside it. A container goes on, so end that yourself.
 
@@ -94,6 +96,7 @@ except `"permissionMode"`, which has a default.
 | `"settingSources"` | `--setting-sources` | which settings files are read: a list of `"user"`, `"project"` and `"local"`. `#()` reads none of them. Left out, the CLI reads all three |
 | `"strictMcpConfig"` | `--strict-mcp-config` | when true, only the servers in `"mcpServers"` are started, and none from `.mcp.json`, `~/.claude.json`, a plugin or claude.ai |
 | `"pluginDirs"` | `--plugin-dir`, once for each | a list of plugins to load, each a directory or a `.zip` |
+| `"mcpConfigDir"` | the path in `--mcp-config` | an existing directory in which the file with `"mcpServers"` is written, in a new directory of its own that only the user can open. It is removed as soon as the CLI has started its session. Left out, it is the temporary directory |
 
 What the CLI doesn't decide by itself it asks the backend, which allows what the
 mode or `"allowedTools"` allows by name and denies the rest.
