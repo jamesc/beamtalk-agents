@@ -9,10 +9,9 @@
 /// Spawn shape (verified live against claude 2.1.312):
 /// `claude --input-format stream-json --output-format stream-json
 /// --verbose --permission-prompt-tool stdio [--permission-mode MODE]
-/// [--allowedTools a,b] [--disallowedTools c] [--resume SESSION]
-/// [--setting-sources=a,b] [--strict-mcp-config] [--plugin-dir DIR]...
-/// [--tools=a,b]`
-/// (`--tools` checked against 2.1.358, the three before it against 2.1.356).
+/// [--tools=a,b] [--allowedTools a,b] [--disallowedTools c] [--resume SESSION]
+/// [--setting-sources=a,b] [--strict-mcp-config] [--plugin-dir DIR]...`
+/// (`--tools` checked against 2.1.358, the last three against 2.1.356).
 /// `--permission-prompt-tool stdio` is mandatory: without it, tools that
 /// resolve to "ask" are auto-denied and no prompt ever reaches us.
 ///
@@ -249,7 +248,8 @@ typed Actor subclass: ClaudeBackend
     args ++ (self isolationArgs: config)
 
   /// Can `value` be the "tools" of a config: nil, or a list of names? The CLI
-  /// separates names at commas and white space, so a name can't have either.
+  /// separates names at commas and spaces, so a name can't have either; other white
+  /// space only makes a name it doesn't know, and is refused as a mistake.
   class isToolList: value :: Object -> Boolean =>
     value match: [
       nil -> true;
