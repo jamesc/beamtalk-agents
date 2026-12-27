@@ -58,6 +58,10 @@ typed AgentError subclass: ClaudeError
   class unknownSession: detail :: String message: msg :: Dictionary -> ClaudeError =>
     self new: #{#kind => "unknown_session", #message => msg, #detail => detail}
 
+  /// No question with that id waits for an answer (see `ClaudeBackend allowPermission:`).
+  class unknownRequest: detail :: String -> ClaudeError =>
+    self new: #{#kind => "unknown_request", #detail => detail}
+
   class turnCancelled: msg :: Dictionary -> ClaudeError =>
     self new: #{#kind => "turn_cancelled", #message => msg}
 

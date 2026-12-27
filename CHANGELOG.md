@@ -26,6 +26,12 @@
   has at all (`--tools`). An empty list is none of them. The tools of MCP servers are not
   affected. `startSession` fails with the kind `invalid_option` if it isn't a list of
   names. Without it nothing changes.
+- `"askPermission"` in the config of `ClaudeBackend`: what `"allowedTools"`,
+  `"disallowedTools"` and the mode leave open is no longer denied but handed to you as a
+  `permission_request` event. Answer with `allowPermission:` or `denyPermission:message:`,
+  now or later, while the session goes on streaming. `openPermissionRequests` and
+  `permissionWaitMs` say what is open, and for how long questions were. It is off by
+  default, and then nothing changes.
 
 ## 0.2.0
 

@@ -39,8 +39,7 @@ typed Object subclass: ConfigCheck
       types: types :: Dictionary(String, ConfigType) -> String | Nil =>
     unknown := config keys reject: [:key | types includesKey: key]
     unknown isEmpty ifFalse: [
-      names := (unknown collect: [:key | key printString]) sort join: ", "
-      ^"unknown key in the config: {names}; known are {types keys sort join: ", "}"
+      ^"unknown key in the config: {self listed: unknown}; known are {self listed: types keys}"
     ]
     types keys sort do: [:key :: String |
       type := types at: key
@@ -48,6 +47,9 @@ typed Object subclass: ConfigCheck
       (value isNil or: [self is: value a: type]) ifFalse: [^"{key} must be {self nameOf: type}"]
     ]
     nil
+
+  class listed: keys :: List(Object) -> String =>
+    (keys collect: [:key :: Object | key printString]) sort join: ", "
 
   class is: value :: Object a: type :: ConfigType -> Boolean =>
     type matchExhaustive: [
