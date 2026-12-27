@@ -31,6 +31,7 @@ TestCase subclass: ConfigCheckTest
         {"disallowedTools", "PLANTED"},
         {"settingSources", "PLANTED"},
         {"strictMcpConfig", "true"},
+        {"askPermission", "true"},
         {"pluginDirs", "PLANTED"},
         {"mcpConfigDir", 1},
         {"tools", "PLANTED"}
@@ -58,6 +59,7 @@ TestCase subclass: ConfigCheckTest
           "tools" => #("Read"),
           "allowedTools" => #("Read"),
           "disallowedTools" => #("Write"),
+          "askPermission" => true,
           "settingSources" => #(),
           "strictMcpConfig" => true,
           "pluginDirs" => #("/p"),

@@ -9,6 +9,7 @@
 /// - `#boot`: lines printed at boot, as SessionStart hooks cause.
 /// - `#stderr`: lines printed to stderr at boot.
 /// - `#turn`: lines printed at each user message.
+/// - `#answered`: lines printed at each answer to a question of its own.
 /// - `#exit`: exit with this code after the boot lines.
 /// - `#initialize`: "success" (default), "error", or "none" (no answer).
 ///
@@ -26,6 +27,7 @@ Object subclass: FakeClaude
         "boot" => (script at: #boot ifAbsent: [#()]),
         "stderr" => (script at: #stderr ifAbsent: [#()]),
         "turn" => (script at: #turn ifAbsent: [#()]),
+        "answered" => (script at: #answered ifAbsent: [#()]),
         "exit" => (script at: #exit ifAbsent: [nil]),
         "initialize" => (script at: #initialize ifAbsent: ["success"])
       }

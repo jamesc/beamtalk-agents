@@ -1,0 +1,376 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// "askPermission": the caller answers what the lists leave open, when it can.
+
+TestCase subclass: ClaudeAskPermissionTest
+
+  testWithoutItAToolIsDeniedAtOnce =>
+    self
+      turn: #(self ask: "r1" tool: "Bash")
+      answered: #()
+      config: #{"askPermission" => false}
+      do: [:backend :seen :dir |
+        self pump: backend until: [(self methodsIn: seen) includes: "permission_denied"]
+        self assert: (self methodsIn: seen) equals: #("permission_denied")
+        self assert: backend openPermissionRequests equals: #()
+        self assert: backend permissionWaitMs equals: 0
+      ]
+
+  testAQuestionIsHandedOnAndAllowed =>
+    self
+      turn: #(self ask: "r1" tool: "Bash")
+      answered: #(self done)
+      config: #{}
+      do: [:backend :seen :dir |
+        self pump: backend until: [backend openPermissionRequests =:= #("r1")]
+        self
+          assert: ((seen at: 0) at: "raw")
+          equals: #{
+            "type" => "permission_request",
+            "request_id" => "r1",
+            "tool_name" => "Bash",
+            "tool_use_id" => "toolu_r1",
+            "tool_input" => self secretInput,
+            "reason" => "because"
+          }
+        // The session goes on, and nothing was answered.
+        self
+          assert: backend streamStep
+          equals: nil
+        self
+          assert: (self answersIn: dir)
+          equals: #()
+        self assert: (backend allowPermission: "r1") isOk
+        self assert: backend openPermissionRequests equals: #()
+        self assert: (self outcomeOf: backend) isOk
+        self
+          assert: (self answersIn: dir)
+          equals: #(ClaudeBackend allowResponse: "r1" input: self secretInput)
+        self
+          assert: (self methodsIn: seen)
+          equals: #("permission_request", "result")
+      ]
+
+  testAQuestionIsDeniedWithASentence =>
+    self
+      turn: #(self ask: "r1" tool: "Bash")
+      answered: #(self done)
+      config: #{}
+      do: [:backend :seen :dir |
+        self pump: backend until: [backend openPermissionRequests =:= #("r1")]
+        self assert: (backend denyPermission: "r1" message: "Not here, please.") isOk
+        self assert: (self outcomeOf: backend) isOk
+        self
+          assert: (self answersIn: dir)
+          equals: #(ClaudeBackend denyResponse: "r1" message: "Not here, please.")
+        // The denial is the usual event, without the secrets.
+        denied := (seen at: 1) at: "raw"
+        self assert: (denied at: "type") equals: "permission_denied"
+        self deny: (denied printString includesSubstring: "PLANTED")
+      ]
+
+  testADenialAlwaysHasAText =>
+    self
+      turn: #(self ask: "r1" tool: "Bash")
+      answered: #(self done)
+      config: #{}
+      do: [:backend :seen :dir |
+        self pump: backend until: [backend openPermissionRequests =:= #("r1")]
+        self assert: (backend denyPermission: "r1" message: " ") isOk
+        self assert: (self outcomeOf: backend) isOk
+        self
+          assert: (self answersIn: dir)
+          equals: #(ClaudeBackend denyResponse: "r1" message: "Denied by the user.")
+      ]
+
+  testWhatTheListsSettleIsNoQuestion =>
+    lines := #(self ask: "r1" tool: "Read", self ask: "r2" tool: "Write")
+    lists := #{"allowedTools" => #("Read"), "disallowedTools" => #("Write")}
+    self
+      turn: lines
+      answered: #()
+      config: lists
+      do: [:backend :seen :dir |
+        self pump: backend until: [(self answersIn: dir) size =:= 2]
+        self
+          assert: (self methodsIn: seen)
+          equals: #("permission_denied")
+        self
+          assert: (self answersIn: dir)
+          equals: #(
+            ClaudeBackend allowResponse: "r1" input: self secretInput,
+            ClaudeBackend denyResponse: "r2" message: "Denied by policy."
+          )
+      ]
+
+  testAllIsAllowedWithoutAQuestionWhenPermissionsAreBypassed =>
+    mode := #{"permissionMode" => "bypassPermissions"}
+    self
+      turn: #(self ask: "r1" tool: "Bash")
+      answered: #()
+      config: mode
+      do: [:backend :seen :dir |
+        self pump: backend until: [(self answersIn: dir) size =:= 1]
+        self assert: seen size equals: 0
+      ]
+
+  testARequestWithoutAToolIsDenied =>
+    line := Json generate: #{
+      "type" => "control_request",
+      "request_id" => "r1",
+      "request" => #{"subtype" => "can_use_tool"}
+    }
+    self
+      turn: #(line)
+      answered: #()
+      config: #{}
+      do: [:backend :seen :dir |
+        self pump: backend until: [seen size =:= 1]
+        self assert: (self methodsIn: seen) equals: #("permission_denied")
+      ]
+
+  testAskUserQuestionStillEndsTheTurn =>
+    self
+      turn: #(self ask: "r1" tool: "AskUserQuestion")
+      answered: #()
+      config: #{}
+      do: [:backend :seen :dir |
+        self assert: (self outcomeOf: backend) error kind equals: "turn_input_required"
+        self assert: backend openPermissionRequests equals: #()
+      ]
+
+  testSeveralQuestionsAreAnsweredInAnyOrder =>
+    lines := #(
+      self ask: "r1" tool: "Bash",
+      self ask: "r2" tool: "Write",
+      self ask: "r3" tool: "Edit"
+    )
+    self
+      turn: lines
+      answered: #()
+      config: #{}
+      do: [:backend :seen :dir |
+        self pump: backend until: [backend openPermissionRequests size =:= 3]
+        self assert: (backend allowPermission: "r3") isOk
+        self assert: (backend denyPermission: "r1" message: "No.") isOk
+        self assert: backend openPermissionRequests equals: #("r2")
+        self assert: (backend allowPermission: "r2") isOk
+        self pump: backend until: [(self answersIn: dir) size =:= 3]
+        ids := (self answersIn: dir)
+          collect: [:each :: Dictionary | (each at: "response") at: "request_id"]
+        self assert: ids equals: #("r3", "r1", "r2")
+      ]
+
+  testTheSameQuestionTwiceIsOne =>
+    lines := #(self ask: "r1" tool: "Bash", self ask: "r1" tool: "Bash", self other)
+    self
+      turn: lines
+      answered: #()
+      config: #{}
+      do: [:backend :seen :dir |
+        self pump: backend until: [(self methodsIn: seen) includes: "system"]
+        self assert: (self methodsIn: seen) equals: #("permission_request", "system")
+      ]
+
+  testAWithdrawnQuestionIsReported =>
+    lines := #(
+      self ask: "r1" tool: "Bash",
+      self ask: "r2" tool: "Write",
+      self cancel: "r1",
+      self cancel: "r1"
+    )
+    self
+      turn: lines
+      answered: #()
+      config: #{}
+      do: [:backend :seen :dir |
+        self pump: backend until: [seen size =:= 4]
+        self
+          assert: backend openPermissionRequests
+          equals: #("r2")
+        self
+          assert: ((seen at: 2) at: "raw")
+          equals: #{
+            "type" => "permission_withdrawn",
+            "request_id" => "r1",
+            "tool_name" => "Bash",
+            "tool_use_id" => "toolu_r1"
+          }
+        // The second is about no open question, and is passed on as it is.
+        self
+          assert: ((seen at: 3) at: "method")
+          equals: "control_cancel_request"
+        self assertUnknown: (backend allowPermission: "r1")
+        self assert: (self answersIn: dir) equals: #()
+      ]
+
+  testAnAnswerToNoOpenQuestionIsAnError =>
+    self
+      turn: #(self ask: "r1" tool: "Bash")
+      answered: #()
+      config: #{}
+      do: [:backend :seen :dir |
+        self pump: backend until: [backend openPermissionRequests =:= #("r1")]
+        self assertUnknown: (backend allowPermission: "nope")
+        self assertUnknown: (backend denyPermission: "nope" message: "No.")
+        self assert: (backend allowPermission: "r1") isOk
+        self assertUnknown: (backend allowPermission: "r1")
+        self assertUnknown: (backend denyPermission: "r1" message: "No.")
+        self assert: backend isAlive
+      ]
+
+  testStoppingLeavesNoQuestionOpen =>
+    self
+      turn: #(self ask: "r1" tool: "Bash")
+      answered: #()
+      config: #{}
+      do: [:backend :seen :dir |
+        self pump: backend until: [backend openPermissionRequests =:= #("r1")]
+        backend stopProcess
+        self assert: backend openPermissionRequests equals: #()
+        self assertUnknown: (backend allowPermission: "r1")
+        waited := backend permissionWaitMs
+        Erlang timer sleep: 30
+        self assert: backend permissionWaitMs equals: waited
+      ]
+
+  testAnAnswerToACliThatHasEndedIsAnError =>
+    self
+      turn: #(self ask: "r1" tool: "Bash")
+      answered: #()
+      config: #{}
+      do: [:backend :seen :dir |
+        self pump: backend until: [backend openPermissionRequests =:= #("r1")]
+        self endCliIn: dir
+        self assert: (self outcomeOf: backend) error kind equals: "port_exit"
+        self assert: backend openPermissionRequests equals: #()
+        self assertUnknown: (backend allowPermission: "r1")
+      ]
+
+  testTheTimeOfOpenQuestionsIsCountedOnce =>
+    lines := #(self ask: "r1" tool: "Bash", self ask: "r2" tool: "Write")
+    self
+      turn: lines
+      answered: #()
+      config: #{}
+      do: [:backend :seen :dir |
+        self pump: backend until: [backend openPermissionRequests size =:= 2]
+        started := Erlang erlang monotonic_time: #millisecond
+        Erlang timer sleep: 200
+        backend allowPermission: "r1"
+        Erlang timer sleep: 200
+        backend allowPermission: "r2"
+        waited := backend permissionWaitMs
+        self assert: waited >= 400
+        // Not twice the time while both were open.
+        passed := (Erlang erlang monotonic_time: #millisecond) - started
+        self assert: waited < (passed + 1500)
+        Erlang timer sleep: 30
+        self assert: backend permissionWaitMs equals: waited
+        backend startTurn: "" prompt: "again" title: "T"
+        self assert: backend permissionWaitMs < waited
+      ]
+
+  testAQuestionAtTheStartDoesNotHoldItUp =>
+    dir := self freshDir
+    command := FakeClaude
+      in: dir
+      script: #{#boot => #(self ask: "r1" tool: "Bash"), #initialize => "none"}
+    backend := ClaudeBackend
+      start: dir
+      config: #{"command" => command, "askPermission" => true, "readTimeoutMs" => 4000}
+      onEvent: nil
+    self assert: backend startSession unwrap equals: #{"threadId" => "", "confirmed" => false}
+    self assert: backend openPermissionRequests equals: #("r1")
+    self assert: (backend allowPermission: "r1") isOk
+    backend stop
+    File deleteAll: dir
+
+  // --- helpers ---
+
+  /// Starts a turn in which the fake CLI prints `lines`, and `answered` at each answer
+  /// it gets. `block` gets the backend, the events by number and the directory.
+  turn: lines answered: answered config: config :: Dictionary do: block =>
+    dir := self freshDir
+    command := FakeClaude in: dir script: #{#turn => lines, #answered => answered}
+    seen := Ets new: #claudeAskEvents type: #orderedSet
+    asking := #{
+      "command" => command,
+      "askPermission" => true,
+      "env" => #{"API_KEY" => "PLANTED_ENV"}
+    }
+    backend := ClaudeBackend
+      start: dir
+      config: (asking merge: config)
+      onEvent: [:event | seen at: seen size put: event]
+    [
+      self assert: backend startSession isOk
+      self assert: (backend startTurn: "" prompt: "p" title: "T") isOk
+      block value: backend value: seen value: dir
+    ]
+      ensure: [
+        backend stop
+        seen delete
+        File deleteAll: dir
+      ]
+
+  freshDir => (File absolutePath: "target/bt-test-tmp/ask-{Uuid v4}") unwrap
+
+  /// Calls `streamStep` until `condition` holds; no turn may end on the way.
+  pump: backend until: condition =>
+    steps := 0
+    [condition value or: [steps >= 20]] whileFalse: [
+      self assert: backend streamStep equals: nil
+      steps := steps + 1
+    ]
+    self assert: condition value
+
+  outcomeOf: backend =>
+    outcome := nil
+    steps := 0
+    [outcome isNil and: [steps < 20]] whileTrue: [
+      outcome := backend streamStep
+      steps := steps + 1
+    ]
+    self deny: outcome isNil
+    outcome
+
+  methodsIn: seen => (seen keys sort collect: [:k | (seen at: k) at: "method"])
+
+  /// The answers to its questions that the fake CLI got, in order.
+  answersIn: dir =>
+    ((File readAll: dir ++ "/stdin.txt") unwrap lines reject: [:line | line isEmpty])
+      collect: [:line | (Json parse: line) unwrap]
+      |> select: [:msg :: Dictionary | (msg at: "type") =:= "control_response"]
+
+  endCliIn: dir =>
+    pid := (File readAll: dir ++ "/pid.txt") unwrap trim
+    command := System osFamily =:= "win32" ifTrue: ["taskkill /F /PID "] ifFalse: ["kill -9 "]
+    OS run: command ++ pid
+
+  assertUnknown: answer =>
+    self assert: answer isError
+    self assert: answer error kind equals: "unknown_request"
+
+  secretInput => #{"command" => "curl -H PLANTED_ENV x"}
+
+  ask: id tool: tool =>
+    Json generate: #{
+      "type" => "control_request",
+      "request_id" => id,
+      "request" => #{
+        "subtype" => "can_use_tool",
+        "tool_name" => tool,
+        "input" => self secretInput,
+        "tool_use_id" => "toolu_" ++ id,
+        "decision_reason" => "because"
+      }
+    }
+
+  cancel: id =>
+    Json generate: #{"type" => "control_cancel_request", "request_id" => id}
+
+  other => Json generate: #{"type" => "system", "subtype" => "status"}
+
+  done => Json generate: #{"type" => "result", "subtype" => "success"}

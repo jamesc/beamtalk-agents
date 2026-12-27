@@ -113,13 +113,15 @@ except `"permissionMode"`, which has a default.
 | `"tools"` | `--tools` | which of Claude Code's own tools the agent has at all: a list of names. `#()` is none of them. Left out, it has the CLI's default set |
 | `"allowedTools"` | `--allowedTools` | tools (or rules such as `Bash(just test)`) that need no permission. It takes no tool away |
 | `"disallowedTools"` | `--disallowedTools` | tools (or rules) that are always refused |
+| `"askPermission"` | none | when true, you are asked about a tool that these keys don't settle, see [Answering permission questions](#answering-permission-questions). Left out, it is denied |
 | `"settingSources"` | `--setting-sources` | which settings files are read: a list of `"user"`, `"project"` and `"local"`. `#()` reads none of them. Left out, the CLI reads all three |
 | `"strictMcpConfig"` | `--strict-mcp-config` | when true, only the servers in `"mcpServers"` are started, and none from `.mcp.json`, `~/.claude.json`, a plugin or claude.ai |
 | `"pluginDirs"` | `--plugin-dir`, once for each | a list of plugins to load, each a directory or a `.zip` |
 | `"mcpConfigDir"` | the path in `--mcp-config` | an existing directory in which the file with `"mcpServers"` is written, in a new directory of its own that only the user can open. It is removed as soon as the CLI has started its session. Left out, it is the temporary directory |
 
 What the CLI doesn't decide by itself it asks the backend, which allows what the
-mode or `"allowedTools"` allows by name and denies the rest.
+mode or `"allowedTools"` allows by name and denies the rest, or with
+`"askPermission"` asks you.
 
 #### Which tools an agent has
 
@@ -200,6 +202,62 @@ ClaudeBackend
 The rest was checked with Claude Code 2.1.356, but for claude.ai's servers.
 Isolation limits what the *files* can allow. It is no sandbox: a command that is
 allowed can do whatever this node's user can.
+
+#### Answering permission questions
+
+With `"askPermission" => true` your program decides about the tools that are otherwise
+denied because no key allows them:
+
+```beamtalk
+backend := ClaudeBackend
+  start: workspace
+  config: #{"permissionMode" => "default", "askPermission" => true}
+  onEvent: [:event | ui note: event]
+
+// Later, from the process that got the answer:
+backend allowPermission: requestId
+backend denyPermission: requestId message: "Not on this branch."
+```
+
+The question is an event with the `"method"` `"permission_request"` and this `"raw"`:
+
+```beamtalk
+#{
+  "type" => "permission_request",
+  "request_id" => "6f1c...",
+  "tool_name" => "Bash",
+  "tool_use_id" => "toolu_01...",
+  "tool_input" => #{"command" => "git push"},
+  "reason" => nil
+}
+```
+
+- **`"tool_input"` is not redacted**, as whoever decides has to see it. It can hold
+  secrets, so show it but don't log it. This package doesn't log it either. `"reason"` is
+  why Claude Code asks, in its words, or nil; it can hold terminal escape codes.
+- **What is asked about** depends on the mode: `"default"` asks before a change to a file,
+  `"acceptEdits"` doesn't. What `"disallowedTools"` names is refused, and what
+  `"allowedTools"` names or `"bypassPermissions"` covers is allowed, without a question.
+  `AskUserQuestion` still ends the turn, see
+  [Questions for the user](#questions-for-the-user).
+- **Go on calling `streamStep`** while a question is open. It answers nil as long as
+  nothing comes. Several questions can be open at once; `openPermissionRequests` has their
+  ids.
+- **Claude Code can take a question back**, when its turn was interrupted, say. Then there
+  is an event `"permission_withdrawn"` with the same `"request_id"`, `"tool_name"` and
+  `"tool_use_id"`.
+- **Both answers are a `Result`.** It is an error of kind `unknown_request` if the question
+  isn't open: it was answered or withdrawn, or the session has ended. A denial also gives
+  the event under [Refused tools](#refused-tools).
+- **If you limit the time of a turn, take `permissionWaitMs` off.** That is how long at
+  least one question was open in this turn, up to now. The package itself sets no limit.
+- **Stopping the session drops its questions**, without an event for each.
+- **Don't answer from inside the `onEvent` block.** It runs in the backend's own process,
+  which would wait for itself. An answer waits for a `streamStep` that is running, up to a
+  second.
+
+This follows the published format of Claude's Agent SDK (0.3.358) and is tested against a
+stand-in for the CLI, not against a real agent.
 
 #### Refused tools
 
