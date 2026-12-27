@@ -1,0 +1,102 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// `commandPrefix`: another program starts the CLI. The one here notes its words and
+// its directory, and then becomes the command after them, as `nice` or `env` do.
+
+TestCase subclass: CommandPrefixTest
+
+  testOptionsAddThePrefixOnlyWhenSet =>
+    self
+      assert: ((SessionOptions new applyTo: #{}) includesKey: "commandPrefix")
+      equals: false
+    self
+      assert: ((SessionOptions new withCommandPrefix: #("nice", "-n")) applyTo: #{})
+      equals: #{"commandPrefix" => #("nice", "-n")}
+
+  testConfigReadsThePrefix =>
+    #(ClaudeBackend, CodexClient) do: [:backend |
+      given := backend settingsFrom: #{"commandPrefix" => #("nice")}
+      self assert: (given at: #commandPrefix) equals: #("nice")
+      #(#{}, #{"commandPrefix" => nil})
+        do: [:config | self assert: ((backend settingsFrom: config) at: #commandPrefix) equals: #()]
+    ]
+
+  testClaudeIsStartedByTheProgram =>
+    self isWindows ifTrue: [^self]
+    dir := self dir: "claude"
+    command := FakeClaude in: dir script: #{}
+    config := #{"command" => command, "env" => #{"AGENTS_TEST_GIVEN" => "given"}}
+    self assert: (self startClaude: (config at: "commandPrefix" put: (self prefixIn: dir)) in: dir
+    ) isOk
+    #[one, two, program, first] := ((self wordsIn: dir) take: 4) asArray
+    self assert: #(one, two) equals: #("one word", "$HOME;*")
+    self assert: program equals: command
+    self assert: first equals: "--input-format"
+    // The CLI has the arguments that it has without a prefix, and the environment.
+    withPrefix := (File readAll: dir ++ "/argv.txt") unwrap
+    self assert: ((File readAll: dir ++ "/env.txt") unwrap
+      includesSubstring: "AGENTS_TEST_GIVEN=given"
+    )
+    self assert: (self startClaude: config in: dir) isOk
+    self assert: (File readAll: dir ++ "/argv.txt") unwrap equals: withPrefix
+
+  testCodexIsStartedByTheProgram =>
+    self isWindows ifTrue: [^self]
+    #({false, #("/bin/bash", "-lc")}, {true, #("/bin/bash", "--norc", "--noprofile", "-c")})
+      do: [:each |
+        {cleanEnv, shell} := each
+        dir := self dir: "codex-{cleanEnv}"
+        command := FakeCodex in: dir script: #{}
+        client := CodexClient
+          start: dir
+          config: #{
+            "command" => command,
+            "commandPrefix" => (self prefixIn: dir),
+            "cleanEnv" => cleanEnv,
+            "env" => #{"PATH" => (System getEnv: "PATH"), "HOME" => dir}
+          }
+          onEvent: nil
+        started := client startSession
+        client stop
+        self assert: started isOk
+        self assert: (self wordsIn: dir) equals: (#("one word", "$HOME;*") ++ shell) ++ #(command)
+      ]
+
+  testAProgramThatIsNotThereIsNotFound =>
+    dir := self dir: "missing"
+    command := FakeClaude in: dir script: #{}
+    config := #{"command" => command, "commandPrefix" => #("beamtalk-agents-no-such-program")}
+    error := (self startClaude: config in: dir) error
+    self assert: error kind equals: "not_found"
+    self assert: (File exists: dir ++ "/argv.txt") equals: false
+
+  testTheExitCodeIsThatOfTheProgram =>
+    self isWindows ifTrue: [^self]
+    dir := self dir: "exit"
+    command := FakeClaude in: dir script: #{}
+    config := #{"command" => command, "commandPrefix" => #("/bin/sh", "-c", "exit 125")}
+    error := (self startClaude: config in: dir) error
+    self assert: error kind equals: "startup_failed"
+    self assert: (error displayString includesSubstring: "125")
+
+  // --- helpers ---
+  isWindows => System osFamily =:= "win32"
+
+  dir: name =>
+    (File absolutePath: "target/bt-test-tmp/command-prefix-" ++ name) unwrap
+
+  startClaude: config in: dir =>
+    backend := ClaudeBackend start: dir config: config onEvent: nil
+    started := backend startSession
+    backend stop
+    started
+
+  /// A shell that writes its arguments to words.txt, drops the two that aren't the
+  /// command, and becomes that.
+  prefixIn: dir =>
+    script := "printf '%s\\n' ""$@"" > ""$0""; shift 2; exec ""$@"""
+    #("/bin/sh", "-c", script, dir ++ "/words.txt", "one word", "$HOME;*")
+
+  wordsIn: dir =>
+    (File readAll: dir ++ "/words.txt") unwrap lines reject: [:line | line isEmpty]

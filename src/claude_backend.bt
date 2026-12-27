@@ -68,8 +68,8 @@
 /// options of SessionOptions: "model" (`--model`), "reasoning" (`--effort`), "systemPrompt"
 /// (`--append-system-prompt`), "mcpServers" (`--mcp-config`) and "env" (extra subprocess
 /// environment, set on the spawned process, never in argv) and "cleanEnv" ("env" is then the whole
-/// environment; see SessionOptions). The CLI is started directly, with no shell, so no profile is
-/// read on the way.
+/// environment; see SessionOptions) and "commandPrefix" (words before the command). The CLI is
+/// started directly, with no shell, so no profile is read on the way.
 ///
 /// Secrets: `env`, `mcpServers` and the agent's last message are redacted from
 /// the actor's status and crash reports; the MCP configuration reaches the CLI as a private file,
@@ -96,6 +96,7 @@ typed Actor subclass: ClaudeBackend
   state: mcpServers :: Dictionary = #{}
   state: env :: Dictionary = #{}
   state: cleanEnv :: Boolean = false
+  state: commandPrefix :: List(String) = #()
   state: mcpConfigPath :: String | Nil = nil
   state: usage :: Dictionary = #{"input" => 0, "output" => 0, "total" => 0}
   state: sessionUsage :: Dictionary | Nil = nil
@@ -148,7 +149,8 @@ typed Actor subclass: ClaudeBackend
       ?"systemPrompt" => systemPrompt,
       ?"mcpServers" => mcpServers,
       ?"env" => env,
-      ?"cleanEnv" => cleanEnv
+      ?"cleanEnv" => cleanEnv,
+      ?"commandPrefix" => commandPrefix
     } := config
     #{
       #command => (command ifNil: ["claude"]),
@@ -165,7 +167,8 @@ typed Actor subclass: ClaudeBackend
       #systemPrompt => systemPrompt,
       #mcpServers => (mcpServers ifNil: [#{}]),
       #env => (env ifNil: [#{}]),
-      #cleanEnv => (cleanEnv ifNil: [false])
+      #cleanEnv => (cleanEnv ifNil: [false]),
+      #commandPrefix => (commandPrefix ifNil: [#()])
     }
 
   // --- Launch ---
@@ -512,6 +515,7 @@ typed Actor subclass: ClaudeBackend
     opened := CliProcess
       open: self.command
       args: args
+      prefix: self.commandPrefix
       env: self.env
       cleanEnv: self.cleanEnv
       dir: self.workspacePath

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `commandPrefix` in `SessionOptions`, for both backends: words to put before the CLI's
+  command, to start it with another program such as `podman run`. Without it nothing
+  changes.
+
 ## 0.2.0
 
 It needs Beamtalk 0.10.0 or later (`min-beamtalk`); 0.9.0 is not supported.

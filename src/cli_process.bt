@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /// CliProcess — how a backend starts its CLI: with `env` added to this node's
-/// environment, or, with `cleanEnv`, with `env` as the whole environment.
+/// environment, or, with `cleanEnv`, with `env` as the whole environment. Words can
+/// be put before its command, so that another program starts it.
 Object subclass: CliProcess
 
   /// Variables that say where things are and how to show them, and so are not
@@ -46,8 +47,12 @@ Object subclass: CliProcess
   /// A missing `PATH` is refused rather than left to the system: a shell and
   /// the OS each have a default of their own, so another program than the one
   /// meant could run, and the CLI's own tools would find nothing.
+  ///
+  /// With words in `prefix` the first of them is the program that is started, in `dir`
+  /// and with that environment. It gets the others, `command` and `args` as arguments.
   class open: command :: String
       args: args :: List(String)
+      prefix: prefix :: List(String)
       env: env :: Dictionary
       cleanEnv: cleanEnv :: Boolean
       dir: dir :: String
@@ -57,10 +62,11 @@ Object subclass: CliProcess
       ^Result error: (errorClass invalidEnvironment: "cleanEnv is set and env has no PATH: a clean environment inherits none, so pass one in env"
       )
     ]
+    words := (prefix add: command) ++ args
     opened := [
       cleanEnv
-        ifTrue: [Subprocess open: command args: args cleanEnv: env dir: dir]
-        ifFalse: [Subprocess open: command args: args env: env dir: dir]
+        ifTrue: [Subprocess open: words first args: words rest cleanEnv: env dir: dir]
+        ifFalse: [Subprocess open: words first args: words rest env: env dir: dir]
     ]
       on: Error
       // Not logged: the message may repeat the arguments or environment.
