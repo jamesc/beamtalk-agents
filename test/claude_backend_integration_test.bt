@@ -124,6 +124,39 @@ TestCase subclass: ClaudeBackendIntegrationTest
     }
     self assert: (self hookRunsWith: isolated) equals: false
 
+  testOnlyTheToolsGivenAreThere =>
+    self.hasClaude ifFalse: [^self skip: "claude not installed"]
+    self assert: ((self toolsWith: #{}) includes: "Bash")
+    self
+      assert: (self toolsWith: #{"tools" => #("Read", "Grep")})
+      equals: #("Grep", "Read")
+    self
+      assert: (self toolsWith: #{"tools" => #()})
+      equals: #()
+    // `allowedTools` adds none.
+    self
+      assert: (self toolsWith: #{"tools" => #("Read"), "allowedTools" => #("Bash")})
+      equals: #("Read")
+
+  /// The tools that the CLI names in its `init` event, sorted, in a session with `options`.
+  toolsWith: options :: Dictionary -> List(String) =>
+    file := (File absolutePath: self.tmpDir ++ "/tools.json") unwrap
+    File deleteAll: file
+    note := [:event :: Dictionary |
+      raw :: Dictionary := event at: "raw"
+      (raw at: "subtype" ifAbsent: [nil]) =:= "init"
+        ifTrue: [(File writeAll: file contents: (Json generate: (raw at: "tools"))) unwrap]
+      nil
+    ]
+    backend := self offlineBackend: options onEvent: note
+    patient := self patient: backend
+    self assert: patient startSession isOk
+    self assert: (patient startTurn: "" prompt: "hello" title: "test") isOk
+    self pollStreamStep: patient deadline: (DateTime now asTimestamp * 1000) + 30000
+    self stopPatient: patient backend: backend
+    names :: List(String) := (Json parse: (File readAll: file) unwrap) unwrap
+    names sort: [:a :b | a <= b]
+
   /// Whether a hook in the workspace's `.claude/settings.json` runs at the start
   /// of a session with `options`.
   hookRunsWith: options :: Dictionary -> Boolean =>
@@ -148,6 +181,9 @@ TestCase subclass: ClaudeBackendIntegrationTest
 
   /// A backend whose CLI can't reach a model, with a home of its own.
   offlineBackend: options :: Dictionary =>
+    self offlineBackend: options onEvent: nil
+
+  offlineBackend: options :: Dictionary onEvent: callback =>
     home := (File absolutePath: self.tmpDir ++ "/home") unwrap
     File mkdirAll: home
     config := options merge: #{
@@ -162,7 +198,7 @@ TestCase subclass: ClaudeBackendIntegrationTest
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" => "1"
       }
     }
-    ClaudeBackend start: self.tmpDir config: config onEvent: nil
+    ClaudeBackend start: self.tmpDir config: config onEvent: callback
 
   testLaunchFailsWithBadCommand =>
     self.hasClaude ifFalse: [^self skip: "claude not installed"]

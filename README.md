@@ -91,8 +91,9 @@ except `"permissionMode"`, which has a default.
 | Key | Flag | What it does |
 |---|---|---|
 | `"permissionMode"` | `--permission-mode` | the CLI's mode, `"acceptEdits"` by default |
-| `"allowedTools"` | `--allowedTools` | tools (or rules such as `Bash(just test)`) that need no permission |
-| `"disallowedTools"` | `--disallowedTools` | tools that are always refused |
+| `"tools"` | `--tools` | which of Claude Code's own tools the agent has at all: a list of names. `#()` is none of them. Left out, it has the CLI's default set |
+| `"allowedTools"` | `--allowedTools` | tools (or rules such as `Bash(just test)`) that need no permission. It takes no tool away |
+| `"disallowedTools"` | `--disallowedTools` | tools (or rules) that are always refused |
 | `"settingSources"` | `--setting-sources` | which settings files are read: a list of `"user"`, `"project"` and `"local"`. `#()` reads none of them. Left out, the CLI reads all three |
 | `"strictMcpConfig"` | `--strict-mcp-config` | when true, only the servers in `"mcpServers"` are started, and none from `.mcp.json`, `~/.claude.json`, a plugin or claude.ai |
 | `"pluginDirs"` | `--plugin-dir`, once for each | a list of plugins to load, each a directory or a `.zip` |
@@ -100,6 +101,43 @@ except `"permissionMode"`, which has a default.
 
 What the CLI doesn't decide by itself it asks the backend, which allows what the
 mode or `"allowedTools"` allows by name and denies the rest.
+
+#### Which tools an agent has
+
+Three keys sound alike:
+
+- **`"tools"` says what there is.** An own tool of Claude Code that isn't listed doesn't
+  exist for the agent, and no rule, mode or answer can allow it. A listed one still needs
+  permission.
+- **`"allowedTools"` says what needs no permission.** Alone it limits little: the agent
+  still has all the other tools, and the mode, or a rule in a settings file, can allow
+  them.
+- **`"disallowedTools"` says what is refused**, whatever else allows it. A tool that you
+  don't name stays, as does one that a later Claude Code adds.
+
+So an agent that can only read, and can use one MCP server:
+
+```beamtalk
+#{
+  "tools" => #("Read", "Grep", "Glob"),
+  "allowedTools" => #("Read", "Grep", "Glob", "mcp__docs"),
+  "mcpServers" => #{"docs" => #{"command" => "docs-server"}},
+  "settingSources" => #(),
+  "strictMcpConfig" => true
+}
+```
+
+- **The tools of MCP servers aren't affected by `"tools"`**, not even by `#()`. Limit
+  those with `"mcpServers"` and `"strictMcpConfig"`, or name them in
+  `"disallowedTools"`.
+- Give plain names, spelled as Claude Code does (`Read`, not `read`), and no rules such as
+  `Bash(just test)`. The CLI ignores a name it doesn't know without saying so. The
+  `tools` of its `system`/`init` event are those the agent has.
+- `#("default")` is the CLI's default set.
+- A value that isn't a list of names, or a name with a comma or white space in it, fails
+  `startSession` with the kind `invalid_option`, and nothing is started.
+
+This was checked with Claude Code 2.1.358.
 
 #### What a workspace can change
 

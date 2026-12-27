@@ -10,8 +10,9 @@
 /// `claude --input-format stream-json --output-format stream-json
 /// --verbose --permission-prompt-tool stdio [--permission-mode MODE]
 /// [--allowedTools a,b] [--disallowedTools c] [--resume SESSION]
-/// [--setting-sources=a,b] [--strict-mcp-config] [--plugin-dir DIR]...`
-/// (the last three checked against 2.1.356).
+/// [--setting-sources=a,b] [--strict-mcp-config] [--plugin-dir DIR]...
+/// [--tools=a,b]`
+/// (`--tools` checked against 2.1.358, the three before it against 2.1.356).
 /// `--permission-prompt-tool stdio` is mandatory: without it, tools that
 /// resolve to "ask" are auto-denied and no prompt ever reaches us.
 ///
@@ -56,6 +57,11 @@
 /// are there to close that. They are Claude's own, like `allowedTools`, and so
 /// are config keys and not in SessionOptions.
 ///
+/// "tools" (`--tools`) says which of the CLI's own tools the agent has at all:
+/// `#()` is none of them, and left out it has the CLI's default set.
+/// `allowedTools` only says which need no permission. The tools of MCP servers
+/// are not affected. It is Claude's own key too.
+///
 /// Denials: each tool the control handler denies is emitted as an event of its
 /// own (see `deniedEvent:`), and `permission_denials` in a `result` has every
 /// denial of the turn, those the CLI decided itself included. The session's
@@ -63,7 +69,7 @@
 ///
 /// Config is a plain Dictionary (no ResolvedConfig coupling, so this file moves to the `claude`
 /// registry package unchanged). Keys, all optional except through `settingsFrom:` defaults:
-/// "command", "permissionMode", "allowedTools", "disallowedTools", "settingSources",
+/// "command", "permissionMode", "tools", "allowedTools", "disallowedTools", "settingSources",
 /// "strictMcpConfig", "pluginDirs", "mcpConfigDir" (where the file for `--mcp-config` is written;
 /// the temporary directory by default), "readTimeoutMs", "resumeSessionId"; plus the per-session
 /// options of SessionOptions: "model" (`--model`), "reasoning" (`--effort`), "systemPrompt"
@@ -81,6 +87,9 @@ typed Actor subclass: ClaudeBackend
   state: workspacePath :: String
   state: command :: String = "claude"
   state: permissionMode :: String = "acceptEdits"
+  /// The CLI's own tools the agent has. Nil leaves `--tools` out; an empty list is none.
+  /// Any other value from the config is kept as it is, and refused by `launch`.
+  state: tools :: List(String) | Nil = nil
   state: allowedTools :: List(String) = #()
   state: disallowedTools :: List(String) = #()
   /// Nil leaves `--setting-sources` out; an empty list loads no settings.
@@ -140,6 +149,7 @@ typed Actor subclass: ClaudeBackend
     #{
       ?"command" => command,
       ?"permissionMode" => permissionMode,
+      ?"tools" => tools,
       ?"allowedTools" => allowedTools,
       ?"disallowedTools" => disallowedTools,
       ?"settingSources" => settingSources,
@@ -159,6 +169,7 @@ typed Actor subclass: ClaudeBackend
     #{
       #command => (command ifNil: ["claude"]),
       #permissionMode => (permissionMode ifNil: ["acceptEdits"]),
+      #tools => tools,
       #allowedTools => (allowedTools ifNil: [#()]),
       #disallowedTools => (disallowedTools ifNil: [#()]),
       #settingSources => settingSources,
@@ -194,6 +205,9 @@ typed Actor subclass: ClaudeBackend
       "--permission-mode",
       (config at: "permissionMode" ifAbsent: ["acceptEdits"])
     )
+    tools :: List(String) | Nil := config at: "tools" ifAbsent: [nil]
+    // One argument, for the reason given at `isolationArgs:`.
+    tools isNil ifFalse: [args := args ++ #("--tools=" ++ (tools join: ","))]
     allowed :: List(String) := config at: "allowedTools" ifAbsent: [#()]
     allowed isEmpty ifFalse: [args := args ++ #("--allowedTools", (allowed join: ","))]
     disallowed :: List(String) := config at: "disallowedTools" ifAbsent: [#()]
@@ -208,6 +222,21 @@ typed Actor subclass: ClaudeBackend
     mcpConfigPath := config at: "mcpConfigPath" ifAbsent: [nil]
     mcpConfigPath isNil ifFalse: [args := args ++ #("--mcp-config", mcpConfigPath)]
     args ++ (self isolationArgs: config)
+
+  /// Can `value` be the "tools" of a config: nil, or a list of names? The CLI
+  /// separates names at commas and white space, so a name can't have either.
+  class isToolList: value :: Object -> Boolean =>
+    value match: [
+      nil -> true;
+      list :: List -> (list allSatisfy: [:each :: Object |
+        each match: [
+          name :: String -> (name matchesRegex: "\\A[^\\s,]+\\z");
+          _ -> false
+        ]
+      ]
+      );
+      _ -> false
+    ]
 
   /// The flags that say which settings, MCP servers and plugins the CLI loads.
   /// An empty "settingSources" is passed as an empty value: load none. Flag and
@@ -494,6 +523,11 @@ typed Actor subclass: ClaudeBackend
 
   /// Opens the `claude` subprocess and sets self.proc.
   launch -> Result(Nil, AgentError) =>
+    (ClaudeBackend isToolList: self.tools) ifFalse: [
+      ^Result error: (ClaudeError
+        invalidOption: "tools must be a list of names, without commas or white space"
+      )
+    ]
     self removeMcpConfig
     self.mcpServers isEmpty ifFalse: [
       written := self writeMcpConfig: (Json generate: #{"mcpServers" => self.mcpServers})
@@ -506,6 +540,7 @@ typed Actor subclass: ClaudeBackend
     args := ClaudeBackend
       launchArgs: #{
         "permissionMode" => self.permissionMode,
+        "tools" => self.tools,
         "allowedTools" => self.allowedTools,
         "disallowedTools" => self.disallowedTools,
         "settingSources" => self.settingSources,

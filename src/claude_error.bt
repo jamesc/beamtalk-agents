@@ -24,6 +24,10 @@ typed AgentError subclass: ClaudeError
   class invalidEnvironment: detail :: String -> ClaudeError =>
     self new: #{#kind => "invalid_environment", #detail => detail}
 
+  /// An option of the config has a value that can't be used (see "tools" of `ClaudeBackend`).
+  class invalidOption: detail :: String -> ClaudeError =>
+    self new: #{#kind => "invalid_option", #detail => detail}
+
   class responseTimeout: detail :: String -> ClaudeError =>
     self new: #{#kind => "response_timeout", #detail => detail}
 

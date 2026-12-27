@@ -10,6 +10,10 @@
 - `"mcpConfigDir"` in the config of `ClaudeBackend`: the directory in which the file with
   the MCP servers is written, so that it can be mounted in a container. Without it that is
   the temporary directory, as before.
+- `"tools"` in the config of `ClaudeBackend`: which of Claude Code's own tools the agent
+  has at all (`--tools`). An empty list is none of them. The tools of MCP servers are not
+  affected. `startSession` fails with the kind `invalid_option` if it isn't a list of
+  names. Without it nothing changes.
 
 ## 0.2.0
 
