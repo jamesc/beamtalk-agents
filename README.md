@@ -49,6 +49,35 @@ those of the variables in the first table other than the proxy row: paths, local
 and the like (`CliProcess basicVariables` has the list). A proxy URL can hold a
 password, so it is removed.
 
+## Words before the command
+
+With `commandPrefix` (`SessionOptions new withCommandPrefix: #("nice", "-n", "10")`, or
+`"commandPrefix" => #(...)` in a backend config), another program starts the CLI. The
+first word is that program. It gets the other words as arguments, and after them the
+command that would have been started without a prefix:
+
+| Backend | What follows the prefix |
+|---|---|
+| `ClaudeBackend` | `claude --input-format stream-json ...` |
+| `CodexClient` | `/bin/bash -lc "codex app-server"`, or with `cleanEnv` `/bin/bash --norc --noprofile -c "codex app-server"` |
+
+No shell reads the words. The program has to:
+
+- **pass standard input and output on** without changing or adding anything, and end with
+  the CLI's exit code;
+- **pass the environment on.** `env` and `cleanEnv` are for the program that is started.
+  `podman run`, for example, gives a container only the variables named with `--env NAME`;
+- **let the CLI see its files**: the workspace, its login, and for Claude with
+  `mcpServers` the file named after `--mcp-config`. That is written at each start, as
+  `beamtalk-agents-<uuid>/private.json` in this node's temporary directory;
+- **end what it started when it is ended.** Stopping a session ends the process group of
+  the program, and nothing outside it. A container goes on, so end that yourself.
+
+Any user of the machine can read the words in the list of processes, so put no secret in
+them. If the program isn't there, the start fails with `not_found`. If it is there but
+doesn't find the CLI, it ends, and the start fails with `startup_failed` and its exit
+code.
+
 ## What an agent may do
 
 ### Claude

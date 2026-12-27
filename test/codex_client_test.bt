@@ -76,6 +76,7 @@ TestCase subclass: CodexClientTest
       #mcpServers => #{},
       #env => #{},
       #cleanEnv => false,
+      #commandPrefix => #(),
       #policy => (Result ok: CodexPolicy new)
     }
     self
