@@ -300,6 +300,10 @@ TestCase subclass: ClaudeAskPermissionTest
         self assert: (self outcomeOf: backend) isOk
         self assert: backend openPermissionRequests equals: #("r1")
         self assert: (backend allowPermission: "r1") isOk
+        self pump: backend until: [(self answersIn: dir) size =:= 1]
+        self
+          assert: (self answersIn: dir)
+          equals: #(ClaudeBackend allowResponse: "r1" input: self secretInput)
       ]
 
   // --- helpers ---

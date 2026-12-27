@@ -147,7 +147,7 @@ typed Actor subclass: ClaudeBackend
       #handleMessage:, #noteControlResponse:, #startSession, #secrets, #streamStep, #emitEvent:,
       #sendJson:, #noteUnread:, #writeMcpConfig:, #emitDenied:toolUseId:input:,
       #withDenialsRedacted:, #handleControl:, #handlePermissionAsk:requestId:,
-      #ask:tool:toolUseId:input:reason:, #denyPermission:message:, #answer:with:
+      #ask:tool:toolUseId:input:reason:, #allowPermission:, #denyPermission:message:, #answer:with:
     )
 
   /// Spawns a new ClaudeBackend actor bound to the given workspace directory.
