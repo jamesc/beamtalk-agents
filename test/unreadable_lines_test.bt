@@ -38,7 +38,7 @@ TestCase subclass: UnreadableLinesTest
       turn := turn + 1
     ]
     dir := self fake: "surrogate-codex" lines: lines
-    client := CodexClient start: dir config: (self configIn: dir) onEvent: nil
+    client := CodexClient start: dir config: (self codexConfigIn: dir) onEvent: nil
     self assert: client startSession isOk
     cases do: [:each |
       #{#text => text} := each
@@ -100,7 +100,7 @@ TestCase subclass: UnreadableLinesTest
           self codexAnswer: 5,
           self codexCompleted
         )
-    client := CodexClient start: dir config: (self configIn: dir) onEvent: nil
+    client := CodexClient start: dir config: (self codexConfigIn: dir) onEvent: nil
     self assert: client startSession isOk
     log := self
       warningsIn: "unread-codex-log"
@@ -174,9 +174,12 @@ TestCase subclass: UnreadableLinesTest
     self assert: outcome isNil equals: false
     outcome
 
+  codexConfigIn: dir :: String -> Dictionary =>
+    (self configIn: dir) at: "sandbox" put: "danger-full-access"
+
   configIn: dir :: String -> Dictionary =>
     command := System osFamily =:= "win32" ifTrue: [dir ++ "/fake.cmd"] ifFalse: [dir ++ "/fake.es"]
-    #{"command" => command, "sandbox" => "danger-full-access"}
+    #{"command" => command}
 
   freshDir: name :: String -> String =>
     dir := (File absolutePath: "target/bt-test-tmp/" ++ name) unwrap

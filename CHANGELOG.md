@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Changed
+
+- **Breaking:** a config with a key that the backend doesn't know, or with a value of the
+  wrong type, no longer starts a session. `startSession` fails with the kind
+  `invalid_option`, and the error names the key. Before, an unknown key was dropped, so with
+  a misspelt `"allowedTools"` or `"cleanEnv"` the agent had more than was meant.
+  - Remove keys of your own from the config, and those of the other backend: `CodexClient`
+    refuses `"allowedTools"`, say. A misspelt key was without effect until now, and has one
+    once it is corrected.
+  - Keys are strings: `#cleanEnv` is an unknown key. A key that is known can still be nil,
+    and then takes its default.
+
 ### Added
 
 - `commandPrefix` in `SessionOptions`, for both backends: words to put before the CLI's

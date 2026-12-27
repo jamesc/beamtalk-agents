@@ -29,12 +29,14 @@
 /// started and a resumed session are confirmed.
 ///
 /// Config is a plain Dictionary (no host-app config coupling, so this file moves between packages
-/// unchanged). Keys, all optional: "command" (default "codex app-server"), "readTimeoutMs" (default
-/// 5000), "resumeSessionId", the four of `CodexPolicy`, plus the per-session options of
-/// SessionOptions: "model", "reasoning" (turn `effort`), "systemPrompt" (`developerInstructions`),
-/// "mcpServers" (`config.mcp_servers`), "env" (set on the app-server process, never put on its
-/// command line), "cleanEnv" ("env" is then the whole environment; see SessionOptions) and
-/// "commandPrefix" (words before the command, which here is the shell with its arguments).
+/// unchanged). A key that isn't one of these, or a value of the wrong type, fails `startSession`
+/// with the kind "invalid_option". Keys, all optional: "command" (default "codex app-server"),
+/// "readTimeoutMs" (default 5000), "resumeSessionId", the four of `CodexPolicy`, plus the
+/// per-session options of SessionOptions: "model", "reasoning" (turn `effort`), "systemPrompt"
+/// (`developerInstructions`), "mcpServers" (`config.mcp_servers`), "env" (set on the app-server
+/// process, never put on its command line), "cleanEnv" ("env" is then the whole environment; see
+/// SessionOptions) and "commandPrefix" (words before the command, which here is the shell with its
+/// arguments).
 ///
 /// The command line is run by a shell: a login `bash`, or with "cleanEnv" one
 /// that reads no profile or rc file (`cmd /d` on Windows, without AutoRun), as
@@ -60,6 +62,8 @@ typed Actor subclass: CodexClient
   state: commandPrefix :: List(String) = #()
   /// What the agent may do, or what is wrong with the options that say so.
   state: policy :: Result(CodexPolicy, String) = (Result ok: CodexPolicy new)
+  /// What is wrong with the rest of the config, or nil. `startSession` fails then.
+  state: configProblem :: String | Nil = nil
   state: threadId :: String | Nil = nil
   state: transcript :: String | Nil = nil
   state: usage :: Dictionary = #{"input" => 0, "output" => 0, "total" => 0}
@@ -104,7 +108,8 @@ typed Actor subclass: CodexClient
     )
 
   /// The actor settings `config` asks for. A key that is missing or `null`
-  /// (a config read from JSON) takes its default.
+  /// (a config read from JSON) takes its default. `#configProblem` says what is
+  /// wrong with `config`; the values are then not to be used.
   class settingsFrom: config :: Dictionary -> Dictionary =>
     #{
       ?"command" => command,
@@ -129,8 +134,22 @@ typed Actor subclass: CodexClient
       #env => (env ifNil: [#{}]),
       #cleanEnv => (cleanEnv ifNil: [false]),
       #commandPrefix => (commandPrefix ifNil: [#()]),
-      #policy => (CodexPolicy fromConfig: config)
+      #policy => (CodexPolicy fromConfig: config),
+      #configProblem => (self problemIn: config)
     }
+
+  /// What is wrong with `config`, or nil: an unknown key or a value of the wrong
+  /// type. The values of the keys of `CodexPolicy` are checked there.
+  class problemIn: config :: Dictionary -> String | Nil =>
+    ConfigCheck
+      problemIn: config
+      types: (ConfigCheck commonTypes merge: #{
+        "sandbox" => #checked,
+        "approvalPolicy" => #checked,
+        "allowedCommands" => #checked,
+        "allowedMcpTools" => #checked
+      }
+      )
 
   /// The policy in `settings`; the default one if there is none.
   class policyIn: settings :: Dictionary -> CodexPolicy =>
@@ -561,6 +580,7 @@ typed Actor subclass: CodexClient
   startSession -> Result(Dictionary, AgentError) =>
     Logger info: "codex session starting" metadata: #{"workspace" => self.workspacePath}
 
+    self.configProblem ifNotNil: [:problem | ^Result error: (CodexError invalidOption: problem)]
     self.policy isError ifTrue: [^Result error: (CodexError invalidOption: self.policy error)]
     launchResult := self launch
     launchResult isError ifTrue: [^launchResult]
