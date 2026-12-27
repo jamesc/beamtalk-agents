@@ -1,0 +1,76 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// What the value of a config key has to be. `#checked` is for one that is
+/// looked at elsewhere.
+type ConfigType = #string | #strings | #integer | #boolean | #dictionary | #checked
+
+/// ConfigCheck — finds what is wrong with the config of a backend: a key that it
+/// doesn't know, or a value of the wrong type. Dropped in silence, a misspelt
+/// "allowedTools" or "cleanEnv" would give the agent more than was meant.
+///
+/// The text names keys only, as a value could hold a secret.
+///
+/// ## Examples
+/// ```beamtalk
+/// ConfigCheck problemIn: #{"model" => 1} types: #{"model" => #string}
+/// // => "model must be a string"
+/// ```
+typed Object subclass: ConfigCheck
+
+  /// The type of each key that both backends have.
+  class commonTypes -> Dictionary(String, ConfigType) =>
+    #{
+      "command" => #string,
+      "readTimeoutMs" => #integer,
+      "resumeSessionId" => #string,
+      "model" => #string,
+      "reasoning" => #string,
+      "systemPrompt" => #string,
+      "mcpServers" => #dictionary,
+      "env" => #dictionary,
+      "cleanEnv" => #boolean,
+      "commandPrefix" => #strings
+    }
+
+  /// What is wrong with `config`, whose keys can only be those of `types`, or nil.
+  /// A key that is nil is not set, but has to be known all the same.
+  class problemIn: config :: Dictionary
+      types: types :: Dictionary(String, ConfigType) -> String | Nil =>
+    unknown := config keys reject: [:key | types includesKey: key]
+    unknown isEmpty ifFalse: [
+      names := (unknown collect: [:key | key printString]) sort join: ", "
+      ^"unknown key in the config: {names}; known are {types keys sort join: ", "}"
+    ]
+    types keys sort do: [:key :: String |
+      type := types at: key
+      value := config at: key ifAbsent: [nil]
+      (value isNil or: [self is: value a: type]) ifFalse: [^"{key} must be {self nameOf: type}"]
+    ]
+    nil
+
+  class is: value :: Object a: type :: ConfigType -> Boolean =>
+    type matchExhaustive: [
+      #string -> value isKindOf: String;
+      #strings -> self isStrings: value;
+      #integer -> value isKindOf: Integer;
+      #boolean -> value isKindOf: Boolean;
+      #dictionary -> value isKindOf: Dictionary;
+      #checked -> true
+    ]
+
+  class isStrings: value :: Object -> Boolean =>
+    value match: [
+      list :: List -> list allSatisfy: [:each :: Object | each isKindOf: String];
+      _ -> false
+    ]
+
+  class nameOf: type :: ConfigType -> String =>
+    type matchExhaustive: [
+      #string -> "a string";
+      #strings -> "a list of strings";
+      #integer -> "an integer";
+      #boolean -> "true or false";
+      #dictionary -> "a dictionary";
+      #checked -> "valid"
+    ]

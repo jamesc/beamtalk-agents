@@ -9,10 +9,9 @@
 /// Spawn shape (verified live against claude 2.1.312):
 /// `claude --input-format stream-json --output-format stream-json
 /// --verbose --permission-prompt-tool stdio [--permission-mode MODE]
-/// [--allowedTools a,b] [--disallowedTools c] [--resume SESSION]
-/// [--setting-sources=a,b] [--strict-mcp-config] [--plugin-dir DIR]...
-/// [--tools=a,b]`
-/// (`--tools` checked against 2.1.358, the three before it against 2.1.356).
+/// [--tools=a,b] [--allowedTools a,b] [--disallowedTools c] [--resume SESSION]
+/// [--setting-sources=a,b] [--strict-mcp-config] [--plugin-dir DIR]...`
+/// (`--tools` checked against 2.1.358, the last three against 2.1.356).
 /// `--permission-prompt-tool stdio` is mandatory: without it, tools that
 /// resolve to "ask" are auto-denied and no prompt ever reaches us.
 ///
@@ -68,15 +67,17 @@
 /// secrets are removed from both.
 ///
 /// Config is a plain Dictionary (no ResolvedConfig coupling, so this file moves to the `claude`
-/// registry package unchanged). Keys, all optional except through `settingsFrom:` defaults:
-/// "command", "permissionMode", "tools", "allowedTools", "disallowedTools", "settingSources",
-/// "strictMcpConfig", "pluginDirs", "mcpConfigDir" (where the file for `--mcp-config` is written;
-/// the temporary directory by default), "readTimeoutMs", "resumeSessionId"; plus the per-session
-/// options of SessionOptions: "model" (`--model`), "reasoning" (`--effort`), "systemPrompt"
-/// (`--append-system-prompt`), "mcpServers" (`--mcp-config`) and "env" (extra subprocess
-/// environment, set on the spawned process, never in argv) and "cleanEnv" ("env" is then the whole
-/// environment; see SessionOptions) and "commandPrefix" (words before the command). The CLI is
-/// started directly, with no shell, so no profile is read on the way.
+/// registry package unchanged). A key that isn't one of these, or a value of the wrong type, fails
+/// `startSession` with the kind "invalid_option". Keys, all optional except through `settingsFrom:`
+/// defaults: "command", "permissionMode", "tools", "allowedTools", "disallowedTools",
+/// "settingSources", "strictMcpConfig", "pluginDirs", "mcpConfigDir" (where the file for
+/// `--mcp-config` is written; the temporary directory by default), "readTimeoutMs",
+/// "resumeSessionId"; plus the per-session options of SessionOptions: "model" (`--model`),
+/// "reasoning" (`--effort`), "systemPrompt" (`--append-system-prompt`), "mcpServers"
+/// (`--mcp-config`) and "env" (extra subprocess environment, set on the spawned process, never in
+/// argv) and "cleanEnv" ("env" is then the whole environment; see SessionOptions) and
+/// "commandPrefix" (words before the command). The CLI is started directly, with no shell, so no
+/// profile is read on the way.
 ///
 /// Secrets: `env`, `mcpServers` and the agent's last message are redacted from
 /// the actor's status and crash reports; the MCP configuration reaches the CLI as a private file,
@@ -88,7 +89,6 @@ typed Actor subclass: ClaudeBackend
   state: command :: String = "claude"
   state: permissionMode :: String = "acceptEdits"
   /// The CLI's own tools the agent has. Nil leaves `--tools` out; an empty list is none.
-  /// Any other value from the config is kept as it is, and refused by `launch`.
   state: tools :: List(String) | Nil = nil
   state: allowedTools :: List(String) = #()
   state: disallowedTools :: List(String) = #()
@@ -109,6 +109,8 @@ typed Actor subclass: ClaudeBackend
   state: env :: Dictionary = #{}
   state: cleanEnv :: Boolean = false
   state: commandPrefix :: List(String) = #()
+  /// What is wrong with the config, or nil. `launch` refuses to start then.
+  state: configProblem :: String | Nil = nil
   state: mcpConfigPath :: String | Nil = nil
   state: usage :: Dictionary = #{"input" => 0, "output" => 0, "total" => 0}
   state: sessionUsage :: Dictionary | Nil = nil
@@ -144,7 +146,8 @@ typed Actor subclass: ClaudeBackend
       spawnWith: (settings |> at: #workspacePath put: workspacePath |> at: #onEvent put: callback)
 
   /// The actor settings `config` asks for. A key that is missing or `null`
-  /// (a config read from JSON) takes its default.
+  /// (a config read from JSON) takes its default. `#configProblem` says what is
+  /// wrong with `config`; the values are then not to be used.
   class settingsFrom: config :: Dictionary -> Dictionary =>
     #{
       ?"command" => command,
@@ -184,8 +187,29 @@ typed Actor subclass: ClaudeBackend
       #mcpServers => (mcpServers ifNil: [#{}]),
       #env => (env ifNil: [#{}]),
       #cleanEnv => (cleanEnv ifNil: [false]),
-      #commandPrefix => (commandPrefix ifNil: [#()])
+      #commandPrefix => (commandPrefix ifNil: [#()]),
+      #configProblem => (self problemIn: config)
     }
+
+  /// What is wrong with `config`, or nil: an unknown key or a value that can't be used.
+  class problemIn: config :: Dictionary -> String | Nil =>
+    problem := ConfigCheck
+      problemIn: config
+      types: (ConfigCheck commonTypes merge: #{
+        "permissionMode" => #string,
+        "tools" => #checked,
+        "allowedTools" => #strings,
+        "disallowedTools" => #strings,
+        "settingSources" => #strings,
+        "strictMcpConfig" => #boolean,
+        "pluginDirs" => #strings,
+        "mcpConfigDir" => #string
+      }
+      )
+    problem ifNotNil: [^problem]
+    (self isToolList: (config at: "tools" ifAbsent: [nil]))
+      ifTrue: [nil]
+      ifFalse: ["tools must be a list of names, without commas or white space"]
 
   // --- Launch ---
 
@@ -224,7 +248,8 @@ typed Actor subclass: ClaudeBackend
     args ++ (self isolationArgs: config)
 
   /// Can `value` be the "tools" of a config: nil, or a list of names? The CLI
-  /// separates names at commas and white space, so a name can't have either.
+  /// separates names at commas and spaces, so a name can't have either; other white
+  /// space only makes a name it doesn't know, and is refused as a mistake.
   class isToolList: value :: Object -> Boolean =>
     value match: [
       nil -> true;
@@ -523,11 +548,7 @@ typed Actor subclass: ClaudeBackend
 
   /// Opens the `claude` subprocess and sets self.proc.
   launch -> Result(Nil, AgentError) =>
-    (ClaudeBackend isToolList: self.tools) ifFalse: [
-      ^Result error: (ClaudeError
-        invalidOption: "tools must be a list of names, without commas or white space"
-      )
-    ]
+    self.configProblem ifNotNil: [:problem | ^Result error: (ClaudeError invalidOption: problem)]
     self removeMcpConfig
     self.mcpServers isEmpty ifFalse: [
       written := self writeMcpConfig: (Json generate: #{"mcpServers" => self.mcpServers})

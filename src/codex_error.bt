@@ -19,7 +19,7 @@ typed AgentError subclass: CodexError
   class invalidEnvironment: detail :: String -> CodexError =>
     self new: #{#kind => "invalid_environment", #detail => detail}
 
-  /// An option of the config has a value that isn't known (see `CodexPolicy`).
+  /// The config has a key that isn't known, or a value that can't be used.
   class invalidOption: detail :: String -> CodexError =>
     self new: #{#kind => "invalid_option", #detail => detail}
 

@@ -1,0 +1,154 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// A config with an unknown key or a value of the wrong type starts no session.
+
+TestCase subclass: ConfigCheckTest
+
+  testAnUnknownKeyIsNamed =>
+    #(ClaudeBackend, CodexClient) do: [:backend |
+      #("clearEnv", "allowed_tools", "Model", "", #cleanEnv, 1) do: [:key |
+        problem :: String := self problemOf: backend with: (#{} at: key put: true)
+        self assert: (problem startsWith: "unknown key in the config: {key printString};")
+      ]
+      // It is one also without a value.
+      self assert: (self problemOf: backend with: #{"clearEnv" => nil}) notNil
+      two :: String := self problemOf: backend with: #{"b" => 1, "a" => 2, "model" => "m"}
+      self assert: (two startsWith: "unknown key in the config: ""a"", ""b"";")
+    ]
+
+  testAKeyOfTheOtherBackendIsUnknown =>
+    self assert: (self problemOf: CodexClient with: #{"allowedTools" => #()}) notNil
+    self assert: (self problemOf: ClaudeBackend with: #{"sandbox" => "read-only"}) notNil
+
+  testAValueOfTheWrongTypeIsNamedWithoutIt =>
+    #(ClaudeBackend, CodexClient) do: [:backend | self assertWrong: self wrongForBoth in: backend]
+    self
+      assertWrong: #(
+        {"permissionMode", 1},
+        {"allowedTools", "PLANTED"},
+        {"allowedTools", #(1)},
+        {"disallowedTools", "PLANTED"},
+        {"settingSources", "PLANTED"},
+        {"strictMcpConfig", "true"},
+        {"pluginDirs", "PLANTED"},
+        {"mcpConfigDir", 1},
+        {"tools", "PLANTED"}
+      )
+      in: ClaudeBackend
+
+  testAConfigWithEveryKeyIsRight =>
+    both := #{
+      "command" => "c",
+      "readTimeoutMs" => 1,
+      "resumeSessionId" => "s",
+      "model" => "m",
+      "reasoning" => "high",
+      "systemPrompt" => "p",
+      "mcpServers" => #{"s" => #{"command" => "x"}},
+      "env" => #{"A" => "b"},
+      "cleanEnv" => true,
+      "commandPrefix" => #("nice")
+    }
+    self
+      assert: (self
+        problemOf: ClaudeBackend
+        with: (both merge: #{
+          "permissionMode" => "default",
+          "tools" => #("Read"),
+          "allowedTools" => #("Read"),
+          "disallowedTools" => #("Write"),
+          "settingSources" => #(),
+          "strictMcpConfig" => true,
+          "pluginDirs" => #("/p"),
+          "mcpConfigDir" => "/d"
+        }
+        )
+      )
+      equals: nil
+    self
+      assert: (self
+        problemOf: CodexClient
+        with: (both merge: #{
+          "sandbox" => "read-only",
+          "approvalPolicy" => "never",
+          "allowedCommands" => #("just test"),
+          "allowedMcpTools" => #("mcp__s")
+        }
+        )
+      )
+      equals: nil
+
+  testSessionOptionsAddOnlyKnownKeys =>
+    options := SessionOptions new: #{
+      #model => "m",
+      #reasoning => "high",
+      #systemPrompt => "p",
+      #mcpServers => #{"s" => #{"command" => "x"}},
+      #env => #{"A" => "b"},
+      #cleanEnv => true,
+      #commandPrefix => #("nice")
+    }
+    #(ClaudeBackend, CodexClient) do: [:backend |
+      self assert: (self problemOf: backend with: (options applyTo: #{})) equals: nil
+    ]
+
+  testClaudeStartsNothing =>
+    dir := (File absolutePath: "target/bt-test-tmp/config-check-claude") unwrap
+    command := FakeClaude in: dir script: #{}
+    #(#{"allowedTool" => #("Read")}, #{"allowedTools" => "Read"}, #{"cleanEnv" => "true"})
+      do: [:wrong |
+        backend := ClaudeBackend start: dir config: (wrong at: "command" put: command) onEvent: nil
+        opened := backend startSession
+        backend stop
+        self assertRefused: opened naming: wrong keys first
+      ]
+    self deny: (File exists: dir ++ "/argv.txt")
+    File deleteAll: dir
+
+  testCodexStartsNothing =>
+    dir := (File absolutePath: "target/bt-test-tmp/config-check-codex") unwrap
+    command := FakeCodex in: dir script: #{}
+    #(#{"sandBox" => "read-only"}, #{"cleanEnv" => "true"}, #{"env" => "A=b"}) do: [:wrong |
+      client := CodexClient start: dir config: (wrong at: "command" put: command) onEvent: nil
+      opened := client startSession
+      client stop
+      self assertRefused: opened naming: wrong keys first
+    ]
+    self deny: (File exists: dir ++ "/stdin.txt")
+    File deleteAll: dir
+
+  // --- helpers ---
+  wrongForBoth =>
+    #(
+      {"command", 1},
+      {"command", #command},
+      {"readTimeoutMs", "5000"},
+      {"readTimeoutMs", 1.5},
+      {"resumeSessionId", 1},
+      {"model", #opus},
+      {"reasoning", 1},
+      {"systemPrompt", #("PLANTED")},
+      {"mcpServers", #("PLANTED")},
+      {"env", "PLANTED"},
+      {"cleanEnv", "true"},
+      {"cleanEnv", 1},
+      {"commandPrefix", "PLANTED"},
+      {"commandPrefix", #("nice", 10)}
+    )
+
+  problemOf: backend with: config :: Dictionary =>
+    (backend settingsFrom: config) at: #configProblem
+
+  assertWrong: pairs in: backend =>
+    pairs do: [:pair |
+      {key, value} := pair
+      problem :: String := self problemOf: backend with: (#{} at: key put: value)
+      self assert: (problem startsWith: "{key} must be ")
+      self deny: (problem includesSubstring: "PLANTED")
+    ]
+
+  assertRefused: opened naming: key =>
+    self assert: opened isError
+    self assert: opened error kind equals: "invalid_option"
+    self assert: (opened error displayString includesSubstring: key)

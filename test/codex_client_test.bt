@@ -77,7 +77,8 @@ TestCase subclass: CodexClientTest
       #env => #{},
       #cleanEnv => false,
       #commandPrefix => #(),
-      #policy => (Result ok: CodexPolicy new)
+      #policy => (Result ok: CodexPolicy new),
+      #configProblem => nil
     }
     self
       assert: (CodexClient settingsFrom: #{})

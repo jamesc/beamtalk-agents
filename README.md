@@ -8,6 +8,25 @@ taxonomies on a vendored `TaggedError` base.
 
 Beamtalk 0.10.0 or later (`min-beamtalk`).
 
+## Keys of a config
+
+A backend takes only the keys it knows, each with a value of the right type. For anything
+else `startSession` fails with an error of kind `invalid_option` that names the key, and
+nothing is started. Otherwise a misspelt `"allowedTools"` or `"cleanEnv"` would go
+unnoticed, and the agent would have more than you meant.
+
+| Value | Keys of both backends |
+|---|---|
+| a string | `"command"`, `"resumeSessionId"`, `"model"`, `"reasoning"`, `"systemPrompt"` |
+| an integer | `"readTimeoutMs"` |
+| true or false | `"cleanEnv"` |
+| a dictionary | `"env"`, `"mcpServers"` |
+| a list of strings | `"commandPrefix"` |
+
+[What an agent may do](#what-an-agent-may-do) has those of one backend only. The other
+refuses them, so don't use one config for both. A known key that is nil counts as left out.
+What is inside `"env"` and `"mcpServers"` isn't checked.
+
 ## A clean environment
 
 By default a CLI inherits this node's environment, with the session's `env`
