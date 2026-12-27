@@ -1,0 +1,75 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// "tools": which of Claude Code's own tools the agent has, as the CLI gets it.
+
+TestCase subclass: ClaudeToolsTest
+
+  testNotSetAddsNoFlag =>
+    #(#{}, #{"tools" => nil}) do: [:config | self assert: (self toolFlagsFor: config) equals: #()]
+
+  testNamesAreJoined =>
+    self
+      assert: (self toolFlagsFor: #{"tools" => #("Read", "Grep", "Glob")})
+      equals: #("--tools=Read,Grep,Glob")
+
+  testNoToolsIsAnEmptyValue =>
+    self assert: (self toolFlagsFor: #{"tools" => #()}) equals: #("--tools=")
+
+  testTheOtherToolKeysStayAsTheyAre =>
+    argv := ClaudeBackend
+      launchArgs: #{
+        "tools" => #("Read"),
+        "allowedTools" => #("Bash"),
+        "disallowedTools" => #("Write")
+      }
+      resumeSessionId: nil
+    self
+      assert: (argv drop: 9)
+      equals: #("--tools=Read", "--allowedTools", "Bash", "--disallowedTools", "Write")
+
+  testAValueThatIsNotAListOfNamesStartsNothing =>
+    dir := (File absolutePath: "target/bt-test-tmp/claude-tools-bad") unwrap
+    command := FakeClaude in: dir script: #{}
+    #(
+      "Read",
+      3,
+      true,
+      #{"Read" => true},
+      #(1),
+      #("Read", nil),
+      #(#Read),
+      #(""),
+      #("Read,Bash"),
+      #("Read\nBash"),
+      #("Read\n"),
+      #("Read\rBash"),
+      #("Read Bash")
+    )
+      do: [:value |
+        backend := ClaudeBackend
+          start: dir
+          config: #{"command" => command, "tools" => value}
+          onEvent: nil
+        opened := backend startSession
+        backend stop
+        self assert: opened isError
+        self assert: opened error kind equals: "invalid_option"
+        self assert: (opened error displayString includesSubstring: "tools must be")
+        self deny: (File exists: dir ++ "/argv.txt")
+      ]
+    File deleteAll: dir
+
+  // --- helpers ---
+
+  /// The `--tools` arguments the fake CLI got from a backend with `config`.
+  toolFlagsFor: config :: Dictionary -> List(String) =>
+    dir := (File absolutePath: "target/bt-test-tmp/claude-tools") unwrap
+    command := FakeClaude in: dir script: #{}
+    backend := ClaudeBackend start: dir config: (config at: "command" put: command) onEvent: nil
+    opened := backend startSession
+    backend stop
+    self assert: opened isOk
+    argv := (File readAll: dir ++ "/argv.txt") unwrap splitOn: "\n"
+    File deleteAll: dir
+    argv select: [:each | each startsWith: "--tools"]

@@ -46,6 +46,7 @@ TestCase subclass: ClaudeBackendTest
     defaults := #{
       #command => "claude",
       #permissionMode => "acceptEdits",
+      #tools => nil,
       #allowedTools => #(),
       #disallowedTools => #(),
       #settingSources => nil,
@@ -66,6 +67,7 @@ TestCase subclass: ClaudeBackendTest
     nulls := #{
       "command" => nil,
       "permissionMode" => nil,
+      "tools" => nil,
       "allowedTools" => nil,
       "disallowedTools" => nil,
       "settingSources" => nil,
