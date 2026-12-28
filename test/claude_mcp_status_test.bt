@@ -1,0 +1,325 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// `askMcpStatus`: which tools of the MCP servers only read, by the servers' own word.
+// The answers have the form of `mcpServerStatus()` in the Agent SDK 0.3.358, and none
+// was recorded from a real CLI.
+
+TestCase subclass: ClaudeMcpStatusTest
+
+  testTheRequestIsSentAndTheAnswerIsAnEvent =>
+    self
+      session: #{#mcpStatus => #(self linear)}
+      do: [:backend :seen :dir |
+        self assert: backend askMcpStatus isOk
+        self pump: backend until: [seen size =:= 1]
+        self
+          assert: (self requestsIn: dir)
+          equals: #(
+            #{
+              "type" => "control_request",
+              "request_id" => "agents-mcp-status-1",
+              "request" => #{"subtype" => "mcp_status"}
+            }
+          )
+        self
+          assert: ((seen at: 0) at: "method")
+          equals: "mcp_status"
+        self
+          assert: ((seen at: 0) at: "raw")
+          equals: #{
+            "type" => "mcp_status",
+            "servers" => #(
+              #{
+                "name" => "linear",
+                "status" => "connected",
+                "tools" => #(
+                  #{"name" => "get_issue", "read_only" => true},
+                  #{"name" => "save_issue", "read_only" => false},
+                  #{"name" => "undeclared", "read_only" => false}
+                )
+              },
+              #{"name" => "broken", "status" => "failed", "tools" => #()}
+            )
+          }
+      ]
+
+  testWhatIsNotExactlyTrueCountsAsWriting =>
+    odd := #(
+      #{"name" => "a", "annotations" => nil},
+      #{"name" => "b", "annotations" => #{}},
+      #{"name" => "c", "annotations" => #{"readOnly" => nil}},
+      #{"name" => "d", "annotations" => #{"readOnly" => "true"}},
+      #{"name" => "e", "annotations" => #{"readOnly" => 1}},
+      #{"name" => "f", "annotations" => #("readOnly")},
+      #{"name" => "g", "readOnly" => true}
+    )
+    event := ClaudeBackend mcpStatusEvent: #{"mcpServers" => #(#{"name" => "s", "tools" => odd})}
+    tools := ((event at: "servers") first) at: "tools"
+    self assert: tools size equals: 7
+    self deny: (tools anySatisfy: [:tool | tool at: "read_only"])
+
+  testEntriesInAnotherFormAreLeftOut =>
+    servers := #(
+      nil,
+      "x",
+      #{"status" => "connected"},
+      #{"name" => 3},
+      #{"name" => "s", "status" => 1, "tools" => #(nil, #{"name" => nil})},
+      #{"name" => "t", "tools" => "x"}
+    )
+    self
+      assert: (ClaudeBackend mcpStatusEvent: #{"mcpServers" => servers})
+      equals: #{
+        "type" => "mcp_status",
+        "servers" => #(
+          #{"name" => "s", "status" => nil, "tools" => #()},
+          #{"name" => "t", "status" => nil, "tools" => #()}
+        )
+      }
+    self
+      assert: (ClaudeBackend mcpStatusEvent: #{})
+      equals: nil
+    self
+      assert: (ClaudeBackend mcpStatusEvent: #{"mcpServers" => #{}})
+      equals: nil
+
+  testNothingElseOfTheAnswerGoesOn =>
+    self
+      session: #{#mcpStatus => #(self linear)}
+      do: [:backend :seen :dir |
+        backend askMcpStatus
+        self pump: backend until: [seen size =:= 1]
+        self deny: ((seen at: 0) printString includesSubstring: "PLANTED")
+        shown := (Erlang sys get_status: backend pid) printString
+        self deny: (shown includesSubstring: "PLANTED")
+      ]
+
+  testAQuestionSaysWhetherTheToolOnlyReads =>
+    names := #("mcp__linear__get_issue", "mcp__linear__save_issue", "mcp__other__get", "Read")
+    self
+      session: #{#mcpStatus => #(self linear), #turn => (names collect: [:name | self ask: name])}
+      do: [:backend :seen :dir |
+        backend askMcpStatus
+        self pump: backend until: [seen size =:= 1]
+        backend startTurn: "" prompt: "p" title: "T"
+        self pump: backend until: [seen size =:= 5]
+        questions := #(1, 2, 3, 4) collect: [:n | (seen at: n) at: "raw"]
+        marks := questions collect: [:each | each at: "read_only" ifAbsent: ["none"]]
+        self assert: marks equals: #(true, false, false, "none")
+        // The mark allows nothing.
+        self assert: backend openPermissionRequests size equals: 4
+      ]
+
+  testWithoutAskingAQuestionIsAsItWas =>
+    self
+      session: #{#turn => #(self ask: "mcp__linear__get_issue")}
+      do: [:backend :seen :dir |
+        backend startTurn: "" prompt: "p" title: "T"
+        self pump: backend until: [seen size =:= 1]
+        self
+          assert: ((seen at: 0) at: "raw")
+          equals: (ClaudeBackend
+            requestEvent: "mcp__linear__get_issue"
+            tool: "mcp__linear__get_issue"
+            toolUseId: "toolu_1"
+            input: #{}
+            reason: nil
+          )
+        self
+          assert: (self requestsIn: dir)
+          equals: #()
+      ]
+
+  testUntilTheAnswerComesEveryToolCountsAsWriting =>
+    self
+      session: #{#turn => #(self ask: "mcp__linear__get_issue")}
+      do: [:backend :seen :dir |
+        backend askMcpStatus
+        backend startTurn: "" prompt: "p" title: "T"
+        self pump: backend until: [seen size =:= 1]
+        self assert: (((seen at: 0) at: "raw") at: "read_only") equals: false
+      ]
+
+  testAnAnswerInATurnDoesNotEndIt =>
+    done := Json generate: #{"type" => "result", "subtype" => "success"}
+    self
+      session: #{#mcpStatus => #(self linear), #turn => #(self ask: "Bash"), #answered => #(done)}
+      do: [:backend :seen :dir |
+        backend startTurn: "" prompt: "p" title: "T"
+        self pump: backend until: [seen size =:= 1]
+        backend askMcpStatus
+        // Answers nil at each step until the event is there.
+        self pump: backend until: [seen size =:= 2]
+        self assert: backend openPermissionRequests equals: #("Bash")
+        backend allowPermission: "Bash"
+        outcome := nil
+        steps := 0
+        [outcome isNil and: [steps < 20]] whileTrue: [
+          outcome := backend streamStep
+          steps := steps + 1
+        ]
+        self assert: outcome isOk
+      ]
+
+  testAnAnswerThatCannotBeUsedTakesTheMarksBack =>
+    refused := #{"subtype" => "error", "error" => "PLANTED_ERROR"}
+    odd := #{"subtype" => "success", "response" => #("x")}
+    #(refused, odd) do: [:useless |
+      self
+        session: #{
+          #mcpStatus => #(self linear, useless),
+          #turn => #(self ask: "mcp__linear__get_issue")
+        }
+        do: [:backend :seen :dir |
+          backend askMcpStatus
+          self pump: backend until: [seen size =:= 1]
+          backend askMcpStatus
+          // Nothing tells of this answer. The CLI sends it before it reads the message.
+          backend startTurn: "" prompt: "p" title: "T"
+          self pump: backend until: [seen size =:= 2]
+          self assert: (((seen at: 1) at: "raw") at: "type") equals: "permission_request"
+          self assert: (((seen at: 1) at: "raw") at: "read_only") equals: false
+        ]
+    ]
+
+  testOnlyTheLatestAnswerCounts =>
+    none := #{"subtype" => "success", "response" => #{"mcpServers" => #()}}
+    self
+      session: #{#mcpStatus => #(self linear, none)}
+      do: [:backend :seen :dir |
+        backend askMcpStatus
+        backend askMcpStatus
+        self pump: backend until: [seen size =:= 1]
+        self assert: (((seen at: 0) at: "raw") at: "servers") equals: #()
+      ]
+
+  testToolsWithTheSameNameInAQuestionAllHaveToReadOnly =>
+    reads := #{"name" => "c", "annotations" => #{"readOnly" => true}}
+    writes := #{"name" => "b__c", "annotations" => #{"readOnly" => false}}
+    #(#(1, 2), #(2, 1)) do: [:order |
+      both := #{
+        1 => #{"name" => "a__b", "tools" => #(reads)},
+        2 => #{"name" => "a", "tools" => #(writes)}
+      }
+      event := ClaudeBackend mcpStatusEvent: #{"mcpServers" => (order collect: [:n | both at: n])}
+      self
+        assert: (ClaudeBackend readOnlyMarksIn: (event ifNil: [#{}]))
+        equals: #{"mcp__a__b__c" => false}
+    ]
+
+  testTheNameInAQuestion =>
+    self
+      assert: (ClaudeBackend questionName: "get issue" server: "my.server")
+      equals: "mcp__my_server__get_issue"
+    self
+      assert: (ClaudeBackend questionName: "mcp__docs__find" server: "docs")
+      equals: "mcp__docs__find"
+
+  testWithoutACliThereIsAnError =>
+    backend := ClaudeBackend start: "." config: #{} onEvent: nil
+    self assert: backend askMcpStatus error kind equals: "not_running"
+    backend stop
+
+  testAfterTheEndThereIsAnError =>
+    self
+      session: #{}
+      do: [:backend :seen :dir |
+        backend stopProcess
+        self assert: backend askMcpStatus error kind equals: "not_running"
+      ]
+
+  testCodexSaysThatItCannot =>
+    codex := CodexClient start: "." config: #{} onEvent: nil
+    self assert: codex askMcpStatus error kind equals: "unsupported"
+    codex stop
+
+  // --- helpers ---
+
+  /// Starts a session with the fake CLI. `block` gets the backend, the events by number and
+  /// the directory.
+  session: script do: block =>
+    dir := (File absolutePath: "target/bt-test-tmp/mcp-status-{Uuid v4}") unwrap
+    command := FakeClaude in: dir script: script
+    seen := Ets new: #claudeMcpStatusEvents type: #orderedSet
+    backend := ClaudeBackend
+      start: dir
+      config: #{"command" => command, "askPermission" => true}
+      onEvent: [:event | seen at: seen size put: event]
+    [
+      self assert: backend startSession isOk
+      block value: backend value: seen value: dir
+    ]
+      ensure: [
+        backend stop
+        seen delete
+        File deleteAll: dir
+      ]
+
+  /// Calls `streamStep` until `condition` holds; no turn may end on the way.
+  pump: backend until: condition =>
+    steps := 0
+    [condition value or: [steps >= 20]] whileFalse: [
+      self assert: backend streamStep equals: nil
+      steps := steps + 1
+    ]
+    self assert: condition value
+
+  /// The `mcp_status` requests that the fake CLI got.
+  requestsIn: dir =>
+    ((File readAll: dir ++ "/stdin.txt") unwrap lines reject: [:line | line isEmpty])
+      collect: [:line | (Json parse: line) unwrap]
+      |> select: [:msg :: Dictionary |
+        (msg at: "request" ifAbsent: [nil]) =:= #{"subtype" => "mcp_status"}
+      ]
+
+  ask: tool =>
+    Json generate: #{
+      "type" => "control_request",
+      "request_id" => tool,
+      "request" => #{
+        "subtype" => "can_use_tool",
+        "tool_name" => tool,
+        "input" => #{},
+        "tool_use_id" => "toolu_1"
+      }
+    }
+
+  /// An answer with everything in it that must not go on.
+  linear =>
+    #{
+      "subtype" => "success",
+      "response" => #{
+        "mcpServers" => #(
+          #{
+            "name" => "linear",
+            "status" => "connected",
+            "serverInfo" => #{"name" => "PLANTED_INFO", "version" => "1"},
+            "config" => #{
+              "type" => "http",
+              "url" => "https://example.com/?key=PLANTED_URL",
+              "headers" => #{"Authorization" => "Bearer PLANTED_HEADER"}
+            },
+            "scope" => "dynamic",
+            "tools" => #(
+              #{
+                "name" => "get_issue",
+                "description" => "PLANTED_DESCRIPTION",
+                "annotations" => #{"readOnly" => true}
+              },
+              #{
+                "name" => "save_issue",
+                "annotations" => #{"readOnly" => false, "destructive" => true}
+              },
+              #{"name" => "undeclared"}
+            )
+          },
+          #{
+            "name" => "broken",
+            "status" => "failed",
+            "error" => "PLANTED_ERROR",
+            "config" => #{"command" => "x", "env" => #{"KEY" => "PLANTED_ENV"}}
+          }
+        )
+      }
+    }

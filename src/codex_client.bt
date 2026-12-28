@@ -736,6 +736,14 @@ typed Actor subclass: CodexClient
 
   // --- Turn management ---
 
+  /// Always an error, of the kind "unsupported": see `ClaudeBackend askMcpStatus` for what
+  /// it is about. Codex's documentation doesn't say whether it passes on what an MCP server
+  /// declares about its tools, and here "allowedMcpTools" settles them without a question.
+  askMcpStatus -> Result(Nil, CodexError) =>
+    Result error: (CodexError
+      unsupported: "CodexClient can't say which tools of an MCP server only read"
+    )
+
   /// Timeout error in this backend's taxonomy (AgentBackend seam).
   turnTimeout -> AgentError => CodexError turnTimeoutUnread: self.unreadLines
 

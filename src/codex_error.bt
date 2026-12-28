@@ -68,6 +68,10 @@ typed AgentError subclass: CodexError
   class resumeUnsupported: detail :: String -> CodexError =>
     self new: #{#kind => "resume_unsupported", #detail => detail}
 
+  /// `CodexClient` can't do what was asked. Nothing was sent to Codex.
+  class unsupported: detail :: String -> CodexError =>
+    self new: #{#kind => "unsupported", #detail => detail}
+
   class turnTimeout -> CodexError => self turnTimeoutUnread: 0
 
   /// The turn limit was reached, after `unread` lines that could not be read.

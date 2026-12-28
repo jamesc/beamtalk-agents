@@ -68,6 +68,11 @@
 /// withdraw one (`control_cancel_request`), which is an event too. The format is
 /// that of the Agent SDK 0.3.358.
 ///
+/// `askMcpStatus` asks the CLI which MCP servers it has and which of their tools only
+/// read, as an event (see `mcpStatusEvent:`). From then on a question about a tool of an
+/// MCP server says so too, under "read_only". It is the server's own word and no proof,
+/// and nothing here is allowed because of it.
+///
 /// Denials: each tool the control handler denies is emitted as an event of its
 /// own (see `deniedEvent:`), and `permission_denials` in a `result` has every
 /// denial of the turn, those the CLI decided itself included. The session's
@@ -130,6 +135,12 @@ typed Actor subclass: ClaudeBackend
   /// and `#input`. A `result` leaves them open: a subagent in the background can still
   /// wait for one, and the CLI withdraws those that it needs no answer to.
   state: questions :: Dictionary = #{}
+  /// How often `askMcpStatus` was sent. The number is in the request's id, and only the
+  /// answer to the latest one counts.
+  state: mcpStatusCount :: Integer = 0
+  /// Whether each tool in the latest answer only reads, by the name that questions have.
+  state: readOnlyMarks :: Dictionary = #{}
+
   /// How long questions were open in this turn, without the time since `waitingSince`.
   state: waitedMs :: Integer = 0
   /// When the first of the questions now open came (monotonic), or nil if none is.
@@ -144,8 +155,8 @@ typed Actor subclass: ClaudeBackend
   /// Messages that carry agent output.
   class secretSelectors -> List(Symbol) =>
     #(
-      #handleMessage:, #noteControlResponse:, #startSession, #secrets, #streamStep, #emitEvent:,
-      #sendJson:, #noteUnread:, #writeMcpConfig:, #emitDenied:toolUseId:input:,
+      #handleMessage:, #noteControlResponse:, #noteMcpStatus:, #startSession, #secrets, #streamStep,
+      #emitEvent:, #sendJson:, #noteUnread:, #writeMcpConfig:, #emitDenied:toolUseId:input:,
       #withDenialsRedacted:, #handleControl:, #handlePermissionAsk:requestId:,
       #ask:tool:toolUseId:input:reason:, #allowPermission:, #denyPermission:message:, #answer:with:
     )
@@ -323,6 +334,15 @@ typed Actor subclass: ClaudeBackend
       "request" => #{"subtype" => "initialize"}
     }
 
+  /// `control_request` for the MCP servers of the session and their tools: the
+  /// `mcpServerStatus()` of the Agent SDK (0.3.358).
+  class mcpStatusRequest: requestId :: String -> Dictionary =>
+    #{
+      "type" => "control_request",
+      "request_id" => requestId,
+      "request" => #{"subtype" => "mcp_status"}
+    }
+
   /// `control_response` allowing a `can_use_tool` ask. `updatedInput`
   /// is required (a bare allow is rejected), so the input echoes back.
   class allowResponse: requestId :: String input: input :: Dictionary -> Dictionary =>
@@ -385,6 +405,80 @@ typed Actor subclass: ClaudeBackend
       "tool_name" => (question at: #tool),
       "tool_use_id" => (question at: #toolUseId)
     }
+
+  /// The "raw" of the event for the CLI's answer to `askMcpStatus`, or nil if the answer
+  /// is in a form that isn't known. For each server it has the name and the status, and
+  /// for each tool the name and whether the server declares it as reading only. What
+  /// declares nothing, or anything but true, counts as writing. Nothing else is
+  /// taken over: the answer also has the servers' settings, keys included, and error texts.
+  class mcpStatusEvent: response :: Dictionary -> Dictionary | Nil =>
+    (response at: "mcpServers" ifAbsent: [nil]) match: [
+      servers :: List ->
+        #{
+          "type" => "mcp_status",
+          "servers" => ((self withName: servers)
+            collect: [:each :: Dictionary | self serverIn: each]
+          )
+        };
+      _ -> nil
+    ]
+
+  class serverIn: server :: Dictionary -> Dictionary =>
+    status := (server at: "status" ifAbsent: [nil]) match: [
+      word :: String -> word;
+      _ -> nil
+    ]
+    tools := (server at: "tools" ifAbsent: [nil]) match: [
+      list :: List -> self withName: list;
+      _ -> #()
+    ]
+    #{
+      "name" => (server at: "name"),
+      "status" => status,
+      "tools" => (tools collect: [:tool :: Dictionary |
+        #{"name" => (tool at: "name"), "read_only" => (self declaresReadOnly: tool)}
+      ]
+      )
+    }
+
+  /// Those of `entries` that are objects with a name.
+  class withName: entries :: List -> List(Dictionary) =>
+    entries select: [:each :: Object |
+      each match: [
+        #{"name" => _name :: String} -> true;
+        _ -> false
+      ]
+    ]
+
+  class declaresReadOnly: tool :: Dictionary -> Boolean =>
+    tool match: [
+      #{"annotations" => #{"readOnly" => _yes :: True}} -> true;
+      _ -> false
+    ]
+
+  /// Whether each tool of an `mcpStatusEvent:` only reads, by the name that a question has
+  /// for it (`mcp__server__tool`). Of tools that come out with the same name, all
+  /// have to be declared so.
+  class readOnlyMarksIn: event :: Dictionary -> Dictionary =>
+    marks := #{}
+    servers :: List(Dictionary) := event at: "servers"
+    servers do: [:server :: Dictionary |
+      tools :: List(Dictionary) := server at: "tools"
+      tools do: [:tool :: Dictionary |
+        name := self questionName: (tool at: "name") server: (server at: "name")
+        others := marks at: name ifAbsent: [true]
+        marks := marks at: name put: (others and: [tool at: "read_only"])
+      ]
+    ]
+    marks
+
+  /// What a question calls the tool `tool` of the server `server`. The CLI puts a `_` for
+  /// what can't be in such a name. The SDK doesn't say whether a tool in the
+  /// answer already has the server's name before it, so either is taken.
+  class questionName: tool :: String server: server :: String -> String =>
+    prefix := "mcp__" ++ (server replaceAllRegex: "[^A-Za-z0-9_-]" with: "_") ++ "__"
+    name := tool replaceAllRegex: "[^A-Za-z0-9_-]" with: "_"
+    (name startsWith: prefix) ifTrue: [name] ifFalse: [prefix ++ name]
 
   /// `control_response` for an unknown control subtype.
   class errorResponse: requestId :: String message: message :: String -> Dictionary =>
@@ -942,17 +1036,74 @@ typed Actor subclass: ClaudeBackend
       _ -> (self rejectControl: requestId subtype: subtype)
     ]
 
-  /// Takes the CLI's answer to our `initialize` request. Even a refusal shows
-  /// that the CLI is running, so it is only logged; the answer itself holds
-  /// account data, and is neither logged nor emitted.
+  /// Takes the CLI's answer to a request of ours: `askMcpStatus`, or else `initialize`.
+  /// Even a refusal of the latter shows that the CLI is running, so it is only logged;
+  /// the answer itself holds account data, and is neither logged nor emitted.
   noteControlResponse: msg :: Dictionary -> Nil =>
     response := msg match: [
       #{?"response" => r :: Dictionary = #{}} -> r;
       _ -> #{}
     ]
+    isMcpStatus := (response at: "request_id" ifAbsent: [nil]) match: [
+      id :: String -> id startsWith: "agents-mcp-status-";
+      _ -> false
+    ]
+    isMcpStatus ifTrue: [^self noteMcpStatus: response]
     ((response at: "subtype" ifAbsent: [nil]) =:= "error")
       ifTrue: [Logger warn: "claude refused the initialize request"]
     nil
+
+  // --- MCP servers ---
+
+  /// Asks the CLI which MCP servers the session has, how they are doing and which of their tools
+  /// only read. It returns at once. The answer is an event (see `mcpStatusEvent:`) from a later
+  /// `streamStep`, so go on calling that, and it ends no turn. If the CLI refuses, or answers in a
+  /// form that isn't known, there is no event.
+  ///
+  /// From this call on, a question about a tool of an MCP server ("askPermission") has the field
+  /// "read_only", by the latest answer. It is false for a tool that isn't in it. Ask
+  /// again when a server has connected or its tools may have changed.
+  ///
+  /// That a tool only reads is what its server says. Nothing checks it.
+  ///
+  /// The error is of the kind "not_running" if there is no CLI to ask.
+  askMcpStatus -> Result(Nil, ClaudeError) =>
+    (self hasField: #proc) ifFalse: [^Result error: ClaudeError notRunning]
+    self.mcpStatusCount := self.mcpStatusCount + 1
+    [
+      self sendJson: (ClaudeBackend mcpStatusRequest: self mcpStatusId)
+      Result ok: nil
+    ]
+      on: Error
+      // `streamStep` reports the exit.
+      do: [:_e | Result error: ClaudeError notRunning]
+
+  /// The id of the latest request of `askMcpStatus`.
+  mcpStatusId -> String => "agents-mcp-status-{self.mcpStatusCount}"
+
+  /// Takes the answer to `askMcpStatus`. One to an earlier request is dropped, and one that
+  /// can't be used takes back the marks of the answer before it.
+  noteMcpStatus: response :: Dictionary -> Nil =>
+    (response at: "request_id") =:= self mcpStatusId ifFalse: [^nil]
+    event := response match: [
+      #{"subtype" => "success", "response" => answer :: Dictionary} ->
+        ClaudeBackend mcpStatusEvent: answer;
+      _ -> nil
+    ]
+    self.readOnlyMarks := #{}
+    event isNil ifTrue: [
+      Logger warn: "claude did not say which MCP servers it has"
+      ^nil
+    ]
+    self.readOnlyMarks := ClaudeBackend readOnlyMarksIn: event
+    self emitEvent: event
+
+  /// The event of a question about `toolName`, with the server's word on whether the tool only
+  /// reads if it is a tool of an MCP server and `askMcpStatus` was sent.
+  withReadOnlyMark: event :: Dictionary tool: toolName :: String -> Dictionary =>
+    (self.mcpStatusCount > 0 and: [toolName startsWith: "mcp__"])
+      ifTrue: [event at: "read_only" put: (self.readOnlyMarks at: toolName ifAbsent: [false])]
+      ifFalse: [event]
 
   /// Answers an unknown control subtype with an error response.
   rejectControl: requestId :: String subtype: subtype :: Object -> Nil =>
@@ -1044,13 +1195,13 @@ typed Actor subclass: ClaudeBackend
     question := #{#tool => toolName, #toolUseId => toolUseId, #input => input}
     self.questions := self.questions at: requestId put: question
     Logger debug: "claude asks the caller about: " ++ (self loggedTool: toolName)
-    self emitEvent: (ClaudeBackend
+    event := ClaudeBackend
       requestEvent: requestId
       tool: toolName
       toolUseId: toolUseId
       input: input
       reason: reason
-    )
+    self emitEvent: (self withReadOnlyMark: event tool: toolName)
     nil
 
   /// Lets the agent use the tool of an open question ("askPermission"), with the input it
@@ -1198,6 +1349,8 @@ typed Actor subclass: ClaudeBackend
   stopProcess -> Nil =>
     Logger debug: "claude process stopping"
     self dropQuestions
+    self.mcpStatusCount := 0
+    self.readOnlyMarks := #{}
     (self hasField: #proc) ifTrue: [
       self.proc close
       self.proc stop

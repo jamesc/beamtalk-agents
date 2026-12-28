@@ -5,7 +5,8 @@
 %% A fake `claude` CLI, set up by fake_claude.bt through script.json (next to
 %% this file). Like the real one (2.1.354) it prints nothing of its own accord:
 %% it answers an `initialize` control request, and prints its turn lines at
-%% each user message, and its answered lines at each answer it gets. Records argv.txt, env.txt, mcp.txt, pid.txt
+%% each user message, its answered lines at each answer it gets, and its next
+%% status at each `mcp_status` request. Records argv.txt, env.txt, mcp.txt, pid.txt
 %% and stdin.txt in its directory.
 
 main(Args) ->
@@ -35,9 +36,16 @@ loop(Out, Script) ->
         Line ->
             Bin = unicode:characters_to_binary(Line),
             ok = file:write_file(Out, Bin, [append]),
-            answer(json:decode(Bin), Script),
-            loop(Out, Script)
+            loop(Out, answer_status(json:decode(Bin), Script))
     end.
+
+answer_status(#{<<"request_id">> := Id, <<"request">> := #{<<"subtype">> := <<"mcp_status">>}},
+              #{<<"mcpStatus">> := [Next | Later]} = Script) ->
+    respond(Next#{<<"request_id">> => Id}),
+    Script#{<<"mcpStatus">> := Later};
+answer_status(Message, Script) ->
+    answer(Message, Script),
+    Script.
 
 answer(#{<<"type">> := <<"control_request">>, <<"request_id">> := Id,
          <<"request">> := #{<<"subtype">> := <<"initialize">>}}, Script) ->
