@@ -232,6 +232,9 @@ The question is an event with the `"method"` `"permission_request"` and this `"r
 }
 ```
 
+For a tool of an MCP server it can also have `"read_only"`, see
+[Which MCP tools only read](#which-mcp-tools-only-read).
+
 - **`"tool_input"` is not redacted**, as whoever decides has to see it. It can hold
   secrets, so show it but don't log it. This package doesn't log it either. `"reason"` is
   why Claude Code asks, in its words, or nil; it can hold terminal escape codes.
@@ -260,6 +263,59 @@ The question is an event with the `"method"` `"permission_request"` and this `"r
 
 This follows the published format of Claude's Agent SDK (0.3.358) and is tested against a
 stand-in for the CLI, not against a real agent.
+
+#### Which MCP tools only read
+
+A question doesn't say by itself whether a tool changes anything. For the tools of MCP
+servers you can ask Claude Code, once the session has started:
+
+```beamtalk
+backend askMcpStatus
+```
+
+It returns at once. The answer is an event with the `"method"` `"mcp_status"`, from one of the
+next `streamStep`s, during a turn or between two. Its `"raw"` is
+
+```beamtalk
+#{
+  "type" => "mcp_status",
+  "servers" => #(
+    #{
+      "name" => "linear",
+      "status" => "connected",
+      "tools" => #(
+        #{"name" => "get_issue", "read_only" => true},
+        #{"name" => "save_issue", "read_only" => false}
+      )
+    }
+  )
+}
+```
+
+From the call on, each `permission_request` about a tool of an MCP server has the field
+`"read_only"` too, by the latest answer.
+
+- **It is the server's own word, and no proof.** `true` means that the server declares the
+  tool as reading only (`readOnlyHint` in MCP). Nobody checks that, so ask only about servers
+  you trust. Reading can also send something out: a search term, say.
+- **A tool that declares nothing counts as one that writes**, and so does one that isn't in the
+  latest answer, and every one until there is an answer.
+- **This package allows nothing because of it.** You decide.
+- **Ask again** when a server has connected since (its `"status"` was `"pending"`, say) or
+  its tools may have changed. The statuses are Claude Code's words: `"connected"`, `"failed"`,
+  `"needs-auth"`, `"pending"` and `"disabled"`.
+- **Nothing else of the answer is passed on**, as it also has the servers' settings, with their
+  keys, and error texts.
+- **If Claude Code refuses or answers in another form, there is no event**, and every tool
+  counts as one that writes. Without a running CLI, `askMcpStatus` answers an error of kind
+  `not_running`.
+- **`CodexClient` can't do this**: `askMcpStatus` answers an error of kind `unsupported`.
+  Codex's documentation doesn't say whether it passes on what a server declares, and there
+  `"allowedMcpTools"` settles every tool without a question.
+
+This follows `mcpServerStatus()` in the [documentation](https://code.claude.com/docs/en/agent-sdk/typescript)
+and the published types of Claude's Agent SDK (0.3.358). It is tested against a stand-in for
+the CLI, not against a real agent with real servers.
 
 #### Refused tools
 

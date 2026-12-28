@@ -58,7 +58,7 @@ TestCase subclass: BackendRegistryTest
       raise: #not_found
 
   testStartTypeStartsABuiltIn =>
-    backend := BackendRegistry standard
+    backend :: Dynamic := BackendRegistry standard
       startType: "claude-code"
       workspace: "/tmp"
       config: #{}

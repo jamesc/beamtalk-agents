@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `ClaudeBackend askMcpStatus`: asks Claude Code which MCP servers the session has and which
+  of their tools are declared as reading only. The answer is an `mcp_status` event, and from then
+  on a `permission_request` about a tool of an MCP server has the field `"read_only"`. A
+  tool that declares nothing counts as writing. It is the server's own word and no proof.
+  Without the call nothing changes.
+- `CodexClient askMcpStatus` answers an error of the new kind `unsupported`.
+
 ## 0.3.0
 
 ### Changed

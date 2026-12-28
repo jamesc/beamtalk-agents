@@ -6,7 +6,7 @@
 /// both subclass AgentError (see `agent_error.bt`).
 typed AgentError subclass: ClaudeError
   field: kind :: String = ""
-  field: detail :: Printable | Nil = nil
+  field: detail :: Printable | AgentError | Nil = nil
   field: step :: String | Nil = nil
   field: exitCode :: Integer | Nil = nil
   field: message :: Dictionary | Nil = nil
@@ -61,6 +61,10 @@ typed AgentError subclass: ClaudeError
   /// No question with that id waits for an answer (see `ClaudeBackend allowPermission:`).
   class unknownRequest: detail :: String -> ClaudeError =>
     self new: #{#kind => "unknown_request", #detail => detail}
+
+  /// There is no CLI to ask: it was not started, or it has ended.
+  class notRunning -> ClaudeError =>
+    self new: #{#kind => "not_running", #detail => "the CLI is not running"}
 
   class turnCancelled: msg :: Dictionary -> ClaudeError =>
     self new: #{#kind => "turn_cancelled", #message => msg}

@@ -11,6 +11,8 @@
 /// - `#turn`: lines printed at each user message.
 /// - `#answered`: lines printed at each answer to a question of its own.
 /// - `#exit`: exit with this code after the boot lines.
+/// - `#mcpStatus`: the answers to `mcp_status` requests, one after the other: the
+///   `response` of a `control_response` without its id. None by default.
 /// - `#initialize`: "success" (default), "error", or "none" (no answer).
 ///
 /// The fake records `argv.txt`, `env.txt` (its environment), `mcp.txt` (the `--mcp-config` file and
@@ -28,6 +30,7 @@ Object subclass: FakeClaude
         "stderr" => (script at: #stderr ifAbsent: [#()]),
         "turn" => (script at: #turn ifAbsent: [#()]),
         "answered" => (script at: #answered ifAbsent: [#()]),
+        "mcpStatus" => (script at: #mcpStatus ifAbsent: [#()]),
         "exit" => (script at: #exit ifAbsent: [nil]),
         "initialize" => (script at: #initialize ifAbsent: ["success"])
       }
