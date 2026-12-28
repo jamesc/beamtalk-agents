@@ -420,6 +420,14 @@ typed Actor subclass: CodexClient
         value isNil ifTrue: [found] ifFalse: [found at: name put: value]
       ]
 
+  /// What keeps `pictures` from being sent, or nil. For Codex that is any picture: its
+  /// documentation (https://learn.chatgpt.com/docs/app-server) names a web address and a
+  /// file as what it takes, and not a picture's bytes.
+  class problemInPictures: pictures :: List -> String | Nil =>
+    pictures isEmpty
+      ifTrue: [nil]
+      ifFalse: ["CodexClient can't send pictures: Codex takes an address or a file, not bytes"]
+
   /// The session settings held by this client, as `threadStartParams:` reads them.
   settings -> Dictionary =>
     #{
@@ -780,6 +788,17 @@ typed Actor subclass: CodexClient
       Logger info: "codex turn started" metadata: #{"turnId" => (LogSafe id: tuid)}
       #{"turnId" => tuid}
     ]
+
+  /// `startTurn:prompt:title:` if there are no pictures. With any, an error of the kind
+  /// "unsupported", and nothing is sent.
+  startTurn: threadId :: String
+      prompt: prompt :: String
+      pictures: pictures :: List(AgentPicture)
+      title: title :: String -> Result(Dictionary, AgentError) =>
+    problem := CodexClient problemInPictures: pictures
+    problem isNil
+      ifTrue: [self startTurn: threadId prompt: prompt title: title]
+      ifFalse: [Result error: (CodexError unsupported: problem)]
 
   /// Reads and processes the next stream event. Returns:
   /// - nil if no event yet (caller should call again)

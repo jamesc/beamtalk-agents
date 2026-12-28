@@ -73,6 +73,9 @@
 /// MCP server says so too, under "read_only". It is the server's own word and no proof,
 /// and nothing here is allowed because of it.
 ///
+/// Pictures go with a question by `startTurn:prompt:pictures:title:`, as bytes that the
+/// caller gives. What can't be sent is refused before anything is (`problemInPictures:`).
+///
 /// Denials: each tool the control handler denies is emitted as an event of its
 /// own (see `deniedEvent:`), and `permission_denials` in a `result` has every
 /// denial of the turn, those the CLI decided itself included. The session's
@@ -158,7 +161,8 @@ typed Actor subclass: ClaudeBackend
       #handleMessage:, #noteControlResponse:, #noteMcpStatus:, #startSession, #secrets, #streamStep,
       #emitEvent:, #sendJson:, #noteUnread:, #writeMcpConfig:, #emitDenied:toolUseId:input:,
       #withDenialsRedacted:, #handleControl:, #handlePermissionAsk:requestId:,
-      #ask:tool:toolUseId:input:reason:, #allowPermission:, #denyPermission:message:, #answer:with:
+      #ask:tool:toolUseId:input:reason:, #startTurn:prompt:pictures:title:, #sendTurn:title:,
+      #allowPermission:, #denyPermission:message:, #answer:with:
     )
 
   /// Spawns a new ClaudeBackend actor bound to the given workspace directory.
@@ -479,6 +483,76 @@ typed Actor subclass: ClaudeBackend
     prefix := "mcp__" ++ (server replaceAllRegex: "[^A-Za-z0-9_-]" with: "_") ++ "__"
     name := tool replaceAllRegex: "[^A-Za-z0-9_-]" with: "_"
     (name startsWith: prefix) ifTrue: [name] ifFalse: [prefix ++ name]
+
+  // --- Pictures ---
+
+  /// The media types that Claude takes. This and the limits are from
+  /// https://platform.claude.com/docs/en/build-with-claude/vision (read on 2026-12-28).
+  class pictureTypes -> List(String) =>
+    #("image/png", "image/jpeg", "image/gif", "image/webp")
+
+  /// The most bytes of one picture: encoded they are the 10 MB that the Claude API takes.
+  class maxPictureBytes -> Integer => 7500000
+
+  /// The most bytes of the pictures of one question. Encoded they are 100 MB, of the 128 MB
+  /// that a request to the Claude API can have with the whole conversation in it.
+  class maxPicturesBytes -> Integer => 75000000
+
+  /// The most pictures of one question. With more in a request, the API takes smaller ones only.
+  class maxPictures -> Integer => 20
+
+  /// What keeps `pictures` from being sent with one question, or nil: how many there are, a
+  /// type, a size, or bytes that are no picture of the type given. The text says which one.
+  /// Width, height and whether the rest of a picture is whole are not looked at.
+  class problemInPictures: pictures :: List -> String | Nil =>
+    pictures size > self maxPictures
+      ifTrue: [^"{pictures size} pictures are too many; {self maxPictures} can go with a question"]
+    total := 0
+    pictures eachWithIndex: [:each :: Object :index :: Integer |
+      problem := self problemInPicture: each
+      problem isNil ifFalse: [^"picture {index} {problem}"]
+    ]
+    pictures do: [:each :: AgentPicture | total := total + each size]
+    total > self maxPicturesBytes
+      ifTrue: [
+        "the pictures have {total} bytes together; at most {self maxPicturesBytes} can be sent"
+      ]
+      ifFalse: [nil]
+
+  class problemInPicture: picture :: Object -> String | Nil =>
+    picture match: [
+      each :: AgentPicture -> self problemInBytesOf: each;
+      _ -> "is not an AgentPicture"
+    ]
+
+  class problemInBytesOf: picture :: AgentPicture -> String | Nil =>
+    (self pictureTypes includes: picture mediaType)
+      ifFalse: [^"has a type that can't be sent; known are {self pictureTypes join: ", "}"]
+    picture size > self maxPictureBytes
+      ifTrue: [^"has {picture size} bytes; at most {self maxPictureBytes} can be sent"]
+    picture detectedType =:= picture mediaType
+      ifTrue: [nil]
+      ifFalse: ["is not {picture mediaType}, as its first bytes show"]
+
+  /// The `content` of a user message: the text alone, or with pictures a list of blocks. The
+  /// pictures come first, as the vision documentation advises, and a blank text is left out.
+  /// The blocks are those in https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode.
+  class contentOf: prompt :: String pictures: pictures :: List(AgentPicture) -> String | List =>
+    pictures isEmpty ifTrue: [^prompt]
+    blocks := pictures collect: [:each :: AgentPicture | self pictureBlock: each]
+    prompt trim isEmpty
+      ifTrue: [blocks]
+      ifFalse: [blocks ++ #(#{"type" => "text", "text" => prompt})]
+
+  class pictureBlock: picture :: AgentPicture -> Dictionary =>
+    #{
+      "type" => "image",
+      "source" => #{
+        "type" => "base64",
+        "media_type" => picture mediaType,
+        "data" => picture bytes asBase64
+      }
+    }
 
   /// `control_response` for an unknown control subtype.
   class errorResponse: requestId :: String message: message :: String -> Dictionary =>
@@ -922,12 +996,27 @@ typed Actor subclass: ClaudeBackend
   startTurn: _sessionId :: String
       prompt: prompt :: String
       title: title :: String -> Result(Dictionary, AgentError) =>
+    self sendTurn: prompt title: title
+
+  /// `startTurn:prompt:title:` with pictures. If one can't be sent, or there are too many, the
+  /// error is of the kind "invalid_picture", nothing is sent and no turn starts (see
+  /// `problemInPictures:`). `prompt` can be empty if there are pictures.
+  startTurn: _sessionId :: String
+      prompt: prompt :: String
+      pictures: pictures :: List(AgentPicture)
+      title: title :: String -> Result(Dictionary, AgentError) =>
+    problem := ClaudeBackend problemInPictures: pictures
+    problem isNil ifFalse: [^Result error: (ClaudeError invalidPicture: problem)]
+    self sendTurn: (ClaudeBackend contentOf: prompt pictures: pictures) title: title
+
+  /// Sends a user message with `content`, a text or a list of blocks.
+  sendTurn: content :: String | List title: title :: String -> Result(Dictionary, AgentError) =>
     Logger info: "claude turn starting" metadata: #{"title" => title}
     self.lastMessage := nil
     self.unreadLines := 0
     self.waitedMs := 0
     self.waitingSince isNil ifFalse: [self.waitingSince := self nowMs]
-    self sendJson: #{"type" => "user", "message" => #{"role" => "user", "content" => prompt}}
+    self sendJson: #{"type" => "user", "message" => #{"role" => "user", "content" => content}}
     Result ok: #{"sessionId" => self.sessionId}
 
   /// Reads and processes the next stream event. Returns nil if no
