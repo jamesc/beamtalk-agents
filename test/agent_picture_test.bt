@@ -1,0 +1,220 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// Pictures with a question: what is refused before anything is sent, and what is sent.
+
+TestCase subclass: AgentPictureTest
+
+  testThePictureTypeIsReadFromItsFirstBytes =>
+    types := #("image/png", "image/jpeg", "image/gif", "image/webp")
+    types do: [:type |
+      picture := self picture: type
+      self assert: picture detectedType equals: type
+      self assert: (ClaudeBackend problemInPictures: #(picture)) equals: nil
+    ]
+    self assert: AgentPicture new detectedType equals: nil
+
+  testAPictureShowsNoBytes =>
+    picture := AgentPicture
+      bytes: (self png concat: (self bytesOf: "PLANTED"))
+      mediaType: "image/png"
+    self assert: picture printString equals: "AgentPicture(""image/png"", 15 bytes)"
+    self assert: "{picture}" equals: picture printString
+
+  testATypeThatClaudeDoesNotTakeIsRefused =>
+    #("image/svg+xml", "image/jpg", "IMAGE/PNG", "") do: [:type |
+      problem := ClaudeBackend problemInPictures: #(AgentPicture bytes: self png mediaType: type)
+      self
+        assert: problem
+        equals: "picture 1 has a type that can't be sent; known are image/png, image/jpeg, image/gif, image/webp"
+    ]
+
+  testBytesOfAnotherTypeAreRefused =>
+    wrong := AgentPicture bytes: self png mediaType: "image/jpeg"
+    empty := AgentPicture bytes: Binary empty mediaType: "image/png"
+    self
+      assert: (ClaudeBackend problemInPictures: #(self picture: "image/png", wrong))
+      equals: "picture 2 is not image/jpeg, as its first bytes show"
+    self
+      assert: (ClaudeBackend problemInPictures: #(empty))
+      equals: "picture 1 is not image/png, as its first bytes show"
+
+  testWhatIsNoPictureIsRefused =>
+    self
+      assert: (ClaudeBackend problemInPictures: #("/tmp/a.png"))
+      equals: "picture 1 is not an AgentPicture"
+
+  testAPictureCanBeAsBigAsTheLimitAndNoBigger =>
+    max := ClaudeBackend maxPictureBytes
+    self
+      assert: (ClaudeBackend problemInPictures: #(self pngOf: max))
+      equals: nil
+    self
+      assert: (ClaudeBackend problemInPictures: #(self pngOf: max + 1))
+      equals: "picture 1 has 7500001 bytes; at most 7500000 can be sent"
+
+  testTogetherTheyHaveALimitToo =>
+    big := self pngOf: ClaudeBackend maxPictureBytes
+    ten := (1 to: 10) collect: [:_n | big]
+    self
+      assert: (ClaudeBackend problemInPictures: ten asList)
+      equals: nil
+    self
+      assert: (ClaudeBackend problemInPictures: ten asList ++ #(self picture: "image/png"))
+      equals: "the pictures have 75000008 bytes together; at most 75000000 can be sent"
+
+  testThereCanBeTwentyOfThem =>
+    twenty := ((1 to: 20) collect: [:_n | self picture: "image/png"]) asList
+    self
+      assert: (ClaudeBackend problemInPictures: twenty)
+      equals: nil
+    self
+      assert: (ClaudeBackend problemInPictures: twenty ++ #(self picture: "image/png"))
+      equals: "21 pictures are too many; 20 can go with a question"
+
+  testThePicturesAreSentBeforeTheText =>
+    self session: [:backend :dir |
+      pictures := #(self picture: "image/png", self picture: "image/gif")
+      self
+        assert: (backend startTurn: "" prompt: "What is this?" pictures: pictures title: "T") isOk
+      self assert: (self outcomeOf: backend) isOk
+      self
+        assert: (self messagesIn: dir)
+        equals: #(
+          #{
+            "type" => "user",
+            "message" => #{
+              "role" => "user",
+              "content" => #(
+                #{
+                  "type" => "image",
+                  "source" => #{
+                    "type" => "base64",
+                    "media_type" => "image/png",
+                    "data" => "iVBORw0KGgo="
+                  }
+                },
+                #{
+                  "type" => "image",
+                  "source" => #{
+                    "type" => "base64",
+                    "media_type" => "image/gif",
+                    "data" => "R0lGODlh"
+                  }
+                },
+                #{"type" => "text", "text" => "What is this?"}
+              )
+            }
+          }
+        )
+    ]
+
+  testABlankTextIsLeftOut =>
+    blocks := ClaudeBackend contentOf: " " pictures: #(self picture: "image/png")
+    self assert: blocks size equals: 1
+
+  testWithoutPicturesTheMessageIsAsItWas =>
+    self session: [:backend :dir |
+      backend startTurn: "" prompt: "one" title: "T"
+      self assert: (self outcomeOf: backend) isOk
+      backend startTurn: "" prompt: "two" pictures: #() title: "T"
+      self assert: (self outcomeOf: backend) isOk
+      self
+        assert: (self messagesIn: dir)
+        equals: #(
+          #{"type" => "user", "message" => #{"role" => "user", "content" => "one"}},
+          #{"type" => "user", "message" => #{"role" => "user", "content" => "two"}}
+        )
+    ]
+
+  testAfterARefusalNothingWasSentAndTheSessionGoesOn =>
+    self session: [:backend :dir |
+      good := self picture: "image/png"
+      bad := AgentPicture bytes: self png mediaType: "image/bmp"
+      refused := backend startTurn: "" prompt: "p" pictures: #(good, bad) title: "T"
+      self assert: refused error kind equals: "invalid_picture"
+      self assert: (refused error detail startsWith: "picture 2 has a type")
+      self assert: (self messagesIn: dir) equals: #()
+      self assert: (backend startTurn: "" prompt: "p" pictures: #(good) title: "T") isOk
+      self assert: (self outcomeOf: backend) isOk
+    ]
+
+  testAPictureOfAMegabyteArrivesWhole =>
+    self session: [:backend :dir |
+      big := self pngOf: 1000000
+      self assert: (backend startTurn: "" prompt: "" pictures: #(big) title: "T") isOk
+      self assert: (self outcomeOf: backend) isOk
+      sent := (self messagesIn: dir) first
+      block := ((sent at: "message") at: "content") first
+      self assert: ((block at: "source") at: "data") =:= big bytes asBase64
+    ]
+
+  testCodexRefusesPicturesAndGoesOnWithout =>
+    dir := (File absolutePath: "target/bt-test-tmp/pictures-codex") unwrap
+    command := FakeCodex in: dir script: #{}
+    codex := CodexClient start: dir config: #{"command" => command} onEvent: nil
+    [
+      self assert: codex startSession isOk
+      picture := self picture: "image/png"
+      refused := codex startTurn: "thread-1" prompt: "p" pictures: #(picture) title: "T"
+      self assert: refused error kind equals: "unsupported"
+      self deny: ((File readAll: dir ++ "/stdin.txt") unwrap includesSubstring: "turn/start")
+      self assert: (codex startTurn: "thread-1" prompt: "p" pictures: #() title: "T") isOk
+    ]
+      ensure: [
+        codex stop
+        File deleteAll: dir
+      ]
+
+  // --- helpers ---
+
+  /// Starts a session with a fake CLI that ends each turn at once. `block` gets the backend and
+  /// the directory.
+  session: block =>
+    dir := (File absolutePath: "target/bt-test-tmp/pictures-{Uuid v4}") unwrap
+    done := Json generate: #{"type" => "result", "subtype" => "success"}
+    command := FakeClaude in: dir script: #{#turn => #(done)}
+    backend := ClaudeBackend start: dir config: #{"command" => command} onEvent: nil
+    [
+      self assert: backend startSession isOk
+      block value: backend value: dir
+    ]
+      ensure: [
+        backend stop
+        File deleteAll: dir
+      ]
+
+  outcomeOf: backend =>
+    outcome := nil
+    steps := 0
+    [outcome isNil and: [steps < 20]] whileTrue: [
+      outcome := backend streamStep
+      steps := steps + 1
+    ]
+    self deny: outcome isNil
+    outcome
+
+  /// The user messages that the fake CLI got.
+  messagesIn: dir =>
+    ((File readAll: dir ++ "/stdin.txt") unwrap lines reject: [:line | line isEmpty])
+      collect: [:line | (Json parse: line) unwrap]
+      |> select: [:msg :: Dictionary | (msg at: "type") =:= "user"]
+
+  bytesOf: text :: String -> Binary => Binary fromIolist: text
+
+  png -> Binary => Binary fromBytes: #(137, 80, 78, 71, 13, 10, 26, 10)
+
+  /// The first bytes of a picture of the type `type`.
+  picture: type :: String -> AgentPicture =>
+    first := type match: [
+      "image/png" -> self png;
+      "image/jpeg" -> Binary fromBytes: #(255, 216, 255, 224);
+      "image/gif" -> self bytesOf: "GIF89a";
+      _ -> self bytesOf: "RIFF1234WEBPVP8 "
+    ]
+    AgentPicture bytes: first mediaType: type
+
+  /// A PNG picture, by its first bytes, with `count` bytes.
+  pngOf: count :: Integer -> AgentPicture =>
+    rest := Erlang binary copy: (Binary fromBytes: #(0)) with: count - 8
+    AgentPicture bytes: (self png concat: rest) mediaType: "image/png"

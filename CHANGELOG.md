@@ -10,6 +10,11 @@
   tool that declares nothing counts as writing. It is the server's own word and no proof.
   Without the call nothing changes.
 - `CodexClient askMcpStatus` answers an error of the new kind `unsupported`.
+- Pictures with a question: `startTurn:prompt:pictures:title:` takes a list of `AgentPicture`,
+  each the bytes of a picture and its media type. `ClaudeBackend` sends PNG, JPEG, GIF and
+  WebP. What can't be sent is refused with the new kind `invalid_picture` before anything is
+  sent; `ClaudeBackend problemInPictures:` tells it beforehand. `CodexClient` answers
+  `unsupported`. `startTurn:prompt:title:` is as it was.
 
 ## 0.3.0
 

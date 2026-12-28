@@ -62,6 +62,10 @@ typed AgentError subclass: ClaudeError
   class unknownRequest: detail :: String -> ClaudeError =>
     self new: #{#kind => "unknown_request", #detail => detail}
 
+  /// A picture can't be sent. Nothing was sent to the CLI.
+  class invalidPicture: detail :: String -> ClaudeError =>
+    self new: #{#kind => "invalid_picture", #detail => detail}
+
   /// There is no CLI to ask: it was not started, or it has ended.
   class notRunning -> ClaudeError =>
     self new: #{#kind => "not_running", #detail => "the CLI is not running"}

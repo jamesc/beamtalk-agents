@@ -99,6 +99,51 @@ them. If the program isn't there, the start fails with `not_found`. If it is the
 doesn't find the CLI, it ends, and the start fails with `startup_failed` and its exit
 code.
 
+## Pictures with a question
+
+`startTurn:prompt:pictures:title:` sends pictures along with the text. You give the bytes and
+their media type; this package opens no files.
+
+```beamtalk
+picture := AgentPicture bytes: pngBytes mediaType: "image/png"
+backend startTurn: "" prompt: "What is wrong here?" pictures: #(picture) title: "T"
+```
+
+With an empty list it is the same as `startTurn:prompt:title:`. With pictures, the text can be
+empty.
+
+**`ClaudeBackend`** refuses the following before anything is sent. The error is of kind
+`invalid_picture`, its `detail` says which picture and why, no turn starts, and the session
+goes on:
+
+| What | Limit |
+|---|---|
+| type | `image/png`, `image/jpeg`, `image/gif` or `image/webp`, and the first bytes have to be those of that type |
+| one picture | 7,500,000 bytes, which are 10 MB in base64 |
+| all pictures of a question | 75,000,000 bytes together |
+| number | 20 in a question |
+
+`ClaudeBackend problemInPictures: #(picture)` answers the same text, or nil, without a session:
+to check a picture as soon as somebody chooses it.
+
+- **Not checked** are width and height, of which the API takes up to 8000 pixels each, and
+  whether the rest of the picture is whole. An API that refuses such a picture fails the turn.
+- **The limits are those of the Claude API.** Amazon Bedrock takes 5 MB in base64 for a picture,
+  which are 3,750,000 bytes.
+- **Pictures stay in the conversation**, and count again with each later question.
+- **Of an animation** Claude sees the first frame only.
+- The bytes are kept out of the log, of `printString` and of crash reports.
+
+**`CodexClient` can't send pictures.** With any, it answers an error of kind `unsupported`,
+and nothing is sent. Codex's [documentation](https://learn.chatgpt.com/docs/app-server)
+names a web address or the path of a file for a picture, and no way to give its bytes.
+
+The form of the message is from the documentation of Claude's Agent SDK
+([Streaming input](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode)), and the
+types and limits are from Claude's [Vision](https://platform.claude.com/docs/en/build-with-claude/vision)
+page, both read on 2026-12-28. It is tested against a stand-in for the CLI. No picture
+was sent to a real Claude.
+
 ## What an agent may do
 
 ### Claude

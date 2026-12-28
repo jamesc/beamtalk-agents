@@ -1,0 +1,38 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// AgentPicture — a picture to send with a question: its bytes and their media type, such as
+/// "image/png". This package opens no files, so read them yourself.
+///
+/// What a harness takes, `problemInPictures:` of its backend says.
+///
+/// ## Examples
+/// ```beamtalk
+/// (AgentPicture bytes: (Binary fromBytes: #(137, 80)) mediaType: "image/png") size  // => 2
+/// ```
+typed Value subclass: AgentPicture
+  field: bytes :: Binary = Binary empty
+  field: mediaType :: String = ""
+
+  class secretFields -> List(Symbol) => #(#bytes)
+
+  /// How many bytes the picture has.
+  size -> Integer => self.bytes bitSize div: 8
+
+  /// The media type that the first bytes stand for, or nil if it isn't one of PNG, JPEG,
+  /// GIF and WebP.
+  detectedType -> String | Nil =>
+    self.bytes match: [
+      <<137:8, 80:8, 78:8, 71:8, 13:8, 10:8, 26:8, 10:8, _rest/binary>> -> "image/png";
+      <<255:8, 216:8, 255:8, _rest/binary>> -> "image/jpeg";
+      <<"GIF87a", _rest/binary>> -> "image/gif";
+      <<"GIF89a", _rest/binary>> -> "image/gif";
+      <<"RIFF", _size:32, "WEBP", _rest/binary>> -> "image/webp";
+      _ -> nil
+    ]
+
+  /// The type and the size, without the bytes.
+  printString -> String =>
+    "AgentPicture({self.mediaType printString}, {self size} bytes)"
+
+  displayString -> String => self printString
