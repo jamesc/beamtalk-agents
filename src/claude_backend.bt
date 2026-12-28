@@ -1084,7 +1084,8 @@ typed Actor subclass: ClaudeBackend
   /// Takes the answer to `askMcpStatus`. One to an earlier request is dropped, and one that
   /// can't be used takes back the marks of the answer before it.
   noteMcpStatus: response :: Dictionary -> Nil =>
-    (response at: "request_id") =:= self mcpStatusId ifFalse: [^nil]
+    id :: Object := response at: "request_id"
+    id =:= self mcpStatusId ifFalse: [^nil]
     event := response match: [
       #{"subtype" => "success", "response" => answer :: Dictionary} ->
         ClaudeBackend mcpStatusEvent: answer;
