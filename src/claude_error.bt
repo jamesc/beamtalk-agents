@@ -6,7 +6,7 @@
 /// both subclass AgentError (see `agent_error.bt`).
 typed AgentError subclass: ClaudeError
   field: kind :: String = ""
-  field: detail :: Printable | Nil = nil
+  field: detail :: Printable | AgentError | Nil = nil
   field: step :: String | Nil = nil
   field: exitCode :: Integer | Nil = nil
   field: message :: Dictionary | Nil = nil

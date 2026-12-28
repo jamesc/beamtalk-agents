@@ -45,6 +45,8 @@ typed Value subclass: BackendRegistry
       config: config :: Dictionary
       options: options :: SessionOptions
       onEvent: callback :: Block(Dictionary, Object) | Nil -> Object =>
-    (self backendFor: type)
+    // Any class can be registered, so the compiler can't know the message.
+    backend :: Dynamic := self backendFor: type
+    backend
       perform: #start:config:onEvent:
       withArguments: #(workspacePath, (options applyTo: config), callback)
