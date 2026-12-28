@@ -451,8 +451,8 @@ typed Actor subclass: ClaudeBackend
     ]
 
   class declaresReadOnly: tool :: Dictionary -> Boolean =>
-    tool match: [
-      #{"annotations" => #{"readOnly" => _yes :: True}} -> true;
+    (tool at: "annotations" ifAbsent: [nil]) match: [
+      #{"readOnly" => mark} -> mark =:= true;
       _ -> false
     ]
 
