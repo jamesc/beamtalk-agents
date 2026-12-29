@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 ### Added
 
@@ -16,7 +16,7 @@
 
 - The helpers of the two backends are now `internal`: `CliText`, `ConfigCheck`, `LogSafe`,
   `PrivateFile` and `StderrTail`. The compiler refuses their names in another package (E0401).
-  The next release therefore needs a new series, 0.5.0 (BT-7390).
+  A project that uses one of them has to replace it before it takes 0.5 (BT-7390).
 
 ## 0.4.0
 
