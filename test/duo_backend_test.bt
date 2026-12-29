@@ -576,11 +576,15 @@ TestCase subclass: DuoBackendTest
     self onWindows ifTrue: [^self]
     root := (File absolutePath: (self dirFor: "home")) unwrap
     File deleteAll: root
-    old := "{root}/config-old"
+    // Of no process, as no system goes that high, and of one that runs: its session may be open.
+    old := "{root}/config-99999999-a"
+    inUse := (DuoHome newConfigIn: root) unwrap
+    self assert: (inUse includesSubstring: "/config-{System pid}-")
     (File mkdirAll: old) unwrap
-    (Erlang file) change_time: old with: {{2020, 1, 1}, {0, 0, 0}}
+    #(old, inUse) do: [:dir | (Erlang file) change_time: dir with: {{2020, 1, 1}, {0, 0, 0}}]
     other := (DuoHome newConfigIn: root) unwrap
     self deny: (File isDirectory: old)
+    self assert: (File exists: "{inUse}/gitlab/duo/settings.json")
     self assert: (File exists: "{other}/gitlab/duo/settings.json")
     info := (Erlang file read_file_info: root) unwrap
     mode :: Integer := Erlang erlang element: 8 with: info

@@ -12,6 +12,11 @@
 - `BackendRegistry standard` has `duo` as a third type. If you registered your own under that
   name, it still replaces the built-in one.
 
+### Fixed
+
+- `ClaudeBackend` and `CodexClient` keep what the agent says out of crash reports in some more
+  places: 15 of their methods were missing in `secretSelectors`.
+
 ## 0.5.0
 
 ### Added
