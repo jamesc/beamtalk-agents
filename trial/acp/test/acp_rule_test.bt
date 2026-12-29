@@ -1,0 +1,27 @@
+// Copyright 2026 agents authors
+// SPDX-License-Identifier: Apache-2.0
+
+TestCase subclass: AcpRuleTest
+  field: rule :: AcpRule = AcpRule commands: #("git status --short", "git add *")
+
+  answer: command -> Symbol =>
+    self.rule answer: #{"rawInput" => #{"command" => command}}
+
+  testListedCommandsAreAllowed =>
+    self assert: (self answer: "git status --short") equals: #allow
+    self assert: (self answer: "git add src/a.bt") equals: #allow
+
+  testOthersAreRefused =>
+    #("git status", "git status --short x", "git push", "git", "gitadd x", "")
+      do: [:each | self assert: (self answer: each) equals: #refuse]
+
+  testShellSyntaxIsRefused =>
+    #(
+      "git add x && git push", "git add x; ls", "git add $(id)", "git add x | sh", "git add x > y",
+      "git add x\ngit push"
+    )
+      do: [:each | self assert: (self answer: each) equals: #refuse]
+
+  testOnlyACommandCanBeAllowed =>
+    self assert: (self.rule answer: #{"title" => "git add x"}) equals: #refuse
+    self assert: (self.rule answer: #{"rawInput" => #{"filepath" => "x"}}) equals: #refuse

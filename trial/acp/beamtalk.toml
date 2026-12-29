@@ -1,0 +1,12 @@
+# Copyright 2026 agents authors
+# SPDX-License-Identifier: Apache-2.0
+
+# A throwaway for the ACP trial (see README.md). Not part of the agents package.
+[package]
+name = "acp_trial"
+version = "0.0.1"
+description = "Throwaway ACP client for the trial of duo acp"
+licenses = ["Apache-2.0"]
+min-beamtalk = "0.10.0"
+
+[dependencies]

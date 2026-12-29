@@ -1,0 +1,34 @@
+// Copyright 2026 agents authors
+// SPDX-License-Identifier: Apache-2.0
+
+/// AcpRule — answers an agent's permission questions the way Willow's level
+/// `commands` does: a command is compared word by word, a trailing `*` stands
+/// for any further words, and everything that isn't on the list is refused.
+///
+/// `duo acp` sends a shell command as one string, so one with shell syntax in it
+/// is refused whatever it starts with: `git add x && git push` is not `git add *`.
+typed Value subclass: AcpRule
+  field: commands :: List(String) = #()
+
+  class words: text :: String -> List(String) =>
+    (text split: " ") reject: [:each :: String | each isEmpty]
+
+  class words: given :: List(String) fit: rule :: List(String) -> Boolean =>
+    (rule isEmpty not and: [rule last =:= "*"]) ifFalse: [^given =:= rule]
+    fixed := rule size - 1
+    (given take: fixed) =:= (rule take: fixed)
+
+  /// `#allow` or `#refuse` for the `toolCall` of a question. The title is not
+  /// looked at: the protocol says it is for people to read.
+  answer: toolCall :: Dictionary -> Symbol =>
+    toolCall match: [
+      #{"rawInput" => #{"command" => command :: String}} -> (self answerCommand: command);
+      _ -> #refuse
+    ]
+
+  answerCommand: command :: String -> Symbol =>
+    (command matchesRegex: "[^A-Za-z0-9 ._/:=@+-]") ifTrue: [^#refuse]
+    given := AcpRule words: command
+    (self.commands anySatisfy: [:each :: String | AcpRule words: given fit: (AcpRule words: each)])
+      ifTrue: [#allow]
+      ifFalse: [#refuse]

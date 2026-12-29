@@ -1,0 +1,121 @@
+// Copyright 2026 agents authors
+// SPDX-License-Identifier: Apache-2.0
+
+/// The client against `stub_agent.py`, in a new directory each time.
+TestCase subclass: AcpClientTest
+  field: dir :: String = ""
+
+  setUp =>
+    self.dir := "{File tempDirectory}/acp-trial-{Time monotonic: #nanosecond}"
+    (File mkdirAll: self.dir) unwrap
+    File writeAll: "{self.dir}/notes.txt" contents: "heron\n"
+    self
+
+  tearDown => File deleteAll: self.dir
+
+  open: env :: Dictionary -> AcpClient =>
+    client := AcpClient spawn
+    stub := "{File cwd}/stub_agent.py"
+    all := env at: "STUB_STATE" put: self.dir
+    (client open: "python3" args: #(stub) env: all dir: self.dir) unwrap
+    client rule: (AcpRule commands: #("touch *", "sleep *"))
+    client
+
+  session -> AcpClient =>
+    client := self open: #{}
+    (client newSession: self.dir) unwrap
+    client
+
+  has: name :: String -> Boolean => File exists: "{self.dir}/{name}"
+
+  testATurn =>
+    client := self session
+    turn := (AcpClient
+      run: client
+      prompt: "plan\nread notes.txt\nwrite made.txt\nsay done"
+      timeoutMs: 10000
+    ) unwrap
+    self assert: (turn at: "stopReason") equals: "end_turn"
+    self assert: (turn at: "text") equals: "done"
+    self assert: (turn at: "usage") equals: #{"used" => 1200, "size" => 200000}
+    self assert: (turn at: "plan") size equals: 1
+    // A write isn't asked about, as in `duo acp`.
+    self assert: (turn at: "questions") equals: #()
+    self assert: (self has: "made.txt")
+    client close
+
+  testTheRuleAnswers =>
+    client := self session
+    turn := (AcpClient
+      run: client
+      prompt: "run touch yes.txt\nrun rm notes.txt\nsay on"
+      timeoutMs: 10000
+    ) unwrap
+    decisions := (turn at: "questions") collect: [:each | each at: "decision"]
+    self assert: decisions equals: #(#allow, #refuse)
+    self assert: (turn at: "text") equals: "That was refused. on"
+    self assert: (self has: "yes.txt")
+    self assert: (self has: "notes.txt")
+    client close
+
+  testCancelWhileACommandRuns =>
+    client := self session
+    client startTurn: "run sleep 30\nsay never"
+    [((client collected) at: "questions") isEmpty] whileTrue: [client step]
+    client cancel
+    turn := (AcpClient finish: client timeoutMs: 5000) unwrap
+    self assert: (turn at: "stopReason") equals: "cancelled"
+    self assert: (turn at: "text") equals: ""
+    client close
+
+  testCancelAnswersTheOpenQuestion =>
+    client := self session
+    client startTurn: "run touch no.txt"
+    client cancel
+    turn := (AcpClient finish: client timeoutMs: 5000) unwrap
+    self assert: (turn at: "stopReason") equals: "cancelled"
+    self deny: (self has: "no.txt")
+    client close
+
+  testContinueInANewProcess =>
+    first := self open: #{}
+    id := (first newSession: self.dir) unwrap at: "sessionId"
+    (AcpClient run: first prompt: "read notes.txt" timeoutMs: 10000) unwrap
+    first close
+    #{"session/load" => 1, "session/resume" => 0} keysAndValuesDo: [:method :replayed |
+      client := self open: #{}
+      (client continue: id with: method cwd: self.dir) unwrap
+      self assert: (client collected at: "updates") equals: replayed
+      turn := (AcpClient run: client prompt: "recall" timeoutMs: 10000) unwrap
+      self assert: (turn at: "text") equals: "I read: heron"
+      client close
+    ]
+
+  testFailures =>
+    client := self open: #{"STUB_SIGNED_OUT" => "1"}
+    self assert: (client newSession: self.dir) error equals: "-32000: Authentication required"
+    client close
+    second := self session
+    self
+      assert: (AcpClient run: second prompt: "fail" timeoutMs: 10000) error
+      equals: "-32603: The session failed."
+    // A request the client doesn't know is refused, and the turn goes on.
+    turn := (AcpClient run: second prompt: "env-unknown\nsay on" timeoutMs: 10000) unwrap
+    self assert: (turn at: "text") equals: "on"
+    second close
+    self assert: (AcpClient spawn open: "no-such-agent" args: #() env: #{} dir: self.dir) isError
+
+  testATurnMayTakeLongerThanAnActorCall =>
+    client := self session
+    turn := (AcpClient run: client prompt: "run sleep 6\nsay done" timeoutMs: 20000) unwrap
+    self assert: (turn at: "text") equals: "done"
+    client close
+
+  testATurnThatTakesTooLongIsCancelled =>
+    client := self session
+    self
+      assert: (AcpClient run: client prompt: "run sleep 30" timeoutMs: 1500) error
+      equals: "the turn took too long"
+    turn := (AcpClient finish: client timeoutMs: 5000) unwrap
+    self assert: (turn at: "stopReason") equals: "cancelled"
+    client close

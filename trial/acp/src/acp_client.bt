@@ -1,0 +1,221 @@
+// Copyright 2026 agents authors
+// SPDX-License-Identifier: Apache-2.0
+
+/// AcpClient — a throwaway client for one session of an agent that speaks the
+/// Agent Client Protocol (version 1): JSON-RPC, one message per line on stdio.
+///
+/// A turn is read in steps, as `AgentBackend` has it: `startTurn:`, then `step`
+/// until it answers something other than nil. `cancel` can be sent in between.
+/// Starting and continuing can take long: call them through `withTimeout:`.
+/// It offers the agent no file or terminal access of its own.
+typed Actor subclass: AcpClient
+  late state: proc :: Subprocess
+  state: rule :: AcpRule = AcpRule new
+  state: nextId :: Integer = 1
+  state: sessionId :: String | Nil = nil
+  state: turnId :: Integer | Nil = nil
+  state: cancelling :: Boolean = false
+
+  /// What the turn, or a `session/load`, has brought so far.
+  state: text :: String = ""
+  state: usage :: Dictionary = #{}
+  state: plan :: List(Dictionary) = #()
+  state: questions :: List(Dictionary) = #()
+  state: updates :: Integer = 0
+
+  class resultOf: message :: Dictionary -> Result(Dictionary, String) =>
+    message match: [
+      #{"error" => #{"code" => code, "message" => text}} -> (Result error: "{code}: {text}");
+      #{"result" => result :: Dictionary} -> (Result ok: result);
+      _ -> (Result ok: #{})
+    ]
+
+  /// The whole turn of `client`, in at most `timeoutMs`; it is cancelled when that
+  /// is over. On the class side, so that the caller waits and not one actor call,
+  /// which has a limit of 5 seconds.
+  class run: client :: AcpClient
+      prompt: prompt :: String
+      timeoutMs: timeoutMs :: Integer -> Result(Dictionary, String) =>
+    client startTurn: prompt
+    self finish: client timeoutMs: timeoutMs
+
+  class finish: client :: AcpClient timeoutMs: timeoutMs :: Integer -> Result(Dictionary, String) =>
+    deadline := (Time monotonic: #millisecond) + timeoutMs
+    ended :: Result(Dictionary, String) | Nil := nil
+    [ended isNil and: [(Time monotonic: #millisecond) < deadline]] whileTrue: [ended := client step]
+    ended isNil ifFalse: [^ended]
+    client cancel
+    Result error: "the turn took too long"
+
+  /// Starts `command` in `dir` with `env` added to this node's environment.
+  open: command :: String
+      args: args :: List(String)
+      env: env :: Dictionary
+      dir: dir :: String -> Result(Dictionary, String) =>
+    opened := Subprocess open: command args: args env: env dir: dir
+    opened isError ifTrue: [^Result error: opened error message]
+    self.proc := opened unwrap
+    self
+      request: "initialize"
+      params: #{
+        "protocolVersion" => 1,
+        "clientCapabilities" => #{
+          "fs" => #{"readTextFile" => false, "writeTextFile" => false},
+          "terminal" => false
+        }
+      }
+
+  newSession: cwd :: String -> Result(Dictionary, String) =>
+    answer := self request: "session/new" params: #{"cwd" => cwd, "mcpServers" => #()}
+    answer match: [
+      Result ok: r -> self.sessionId := r at: "sessionId";
+      Result error: _ -> nil
+    ]
+    answer
+
+  /// `session/load` (the agent sends the past again) or `session/resume` (it doesn't).
+  continue: id :: String with: method :: String cwd: cwd :: String -> Result(Dictionary, String) =>
+    self forget
+    answer := self request: method params: #{"sessionId" => id, "cwd" => cwd, "mcpServers" => #()}
+    answer isOk ifTrue: [self.sessionId := id]
+    answer
+
+  startTurn: prompt :: String -> Nil =>
+    self forget
+    self.cancelling := false
+    self.turnId := self
+      send: "session/prompt"
+      params: #{"sessionId" => self.sessionId, "prompt" => #(#{"type" => "text", "text" => prompt})}
+    nil
+
+  /// Reads one message. Nil while the turn is running, then how it ended.
+  step -> Result(Dictionary, String) | Nil =>
+    message := self read: 1000
+    message match: [
+      nil ->
+        (self.proc exitCode isNil ifTrue: [nil] ifFalse: [Result error: "the agent has ended"]);
+      m :: Dictionary -> (self isAnswer: m to: self.turnId)
+        ifTrue: [self endOfTurn: m]
+        ifFalse: [
+          self handle: m
+          nil
+        ]
+    ]
+
+  /// Asks for the end of the turn. It is over when `step` says so.
+  cancel -> Nil =>
+    self.cancelling := true
+    self write: #{
+      "jsonrpc" => "2.0",
+      "method" => "session/cancel",
+      "params" => #{"sessionId" => self.sessionId}
+    }
+
+  rule: rule :: AcpRule -> Nil =>
+    self.rule := rule
+    nil
+
+  close -> Nil =>
+    self.proc close
+    nil
+
+  // --- Messages ---
+  request: method :: String params: params :: Dictionary -> Result(Dictionary, String) =>
+    id := self send: method params: params
+    deadline := (Time monotonic: #millisecond) + 30000
+    [(Time monotonic: #millisecond) < deadline] whileTrue: [
+      (self read: 1000) match: [
+        nil -> (self.proc exitCode isNil ifFalse: [^Result error: "the agent has ended"]);
+        m :: Dictionary ->
+          (self isAnswer: m to: id) ifTrue: [^AcpClient resultOf: m] ifFalse: [self handle: m]
+      ]
+    ]
+    Result error: "no answer to {method}"
+
+  send: method :: String params: params :: Dictionary -> Integer =>
+    id := self.nextId
+    self.nextId := id + 1
+    self write: #{"jsonrpc" => "2.0", "id" => id, "method" => method, "params" => params}
+    id
+
+  write: message :: Dictionary -> Nil =>
+    self.proc writeLine: (Json generate: message)
+    nil
+
+  /// The next message, or nil if none came or the line wasn't one.
+  read: timeoutMs :: Integer -> Dictionary | Nil =>
+    line := self.proc readLine: timeoutMs
+    line isNil ifTrue: [^nil]
+    (Json parse: line) match: [
+      Result ok: d :: Dictionary -> d;
+      _ -> nil
+    ]
+
+  isAnswer: message :: Dictionary to: id :: Integer | Nil -> Boolean =>
+    (message includesKey: "method") not and: [(message at: "id" ifAbsent: [nil]) =:= id]
+
+  handle: message :: Dictionary -> Nil =>
+    message match: [
+      #{"method" => "session/update", "params" => #{"update" => update}} -> (self note: update);
+      #{"method" => "session/request_permission", "id" => id, "params" => params} ->
+        (self answerQuestion: params id: id);
+      #{"method" => method, "id" => id} ->
+        (self write: #{
+          "jsonrpc" => "2.0",
+          "id" => id,
+          "error" => #{"code" => -32601, "message" => "{method} is not supported"}
+        }
+        );
+      _ -> nil
+    ]
+    nil
+
+  note: update :: Dictionary -> Nil =>
+    self.updates := self.updates + 1
+    update match: [
+      #{"sessionUpdate" => "agent_message_chunk", "content" => #{"text" => more}} ->
+        self.text := self.text ++ more;
+      #{"sessionUpdate" => "usage_update", "used" => used, "size" => size} ->
+        self.usage := #{"used" => used, "size" => size};
+      #{"sessionUpdate" => "plan", "entries" => entries} -> self.plan := entries;
+      _ -> nil
+    ]
+    nil
+
+  /// Answers by the rule. Only `allow_once` is ever chosen to allow, and every
+  /// question that comes while the turn is being cancelled gets `cancelled`.
+  answerQuestion: params :: Dictionary id: id :: Object -> Nil =>
+    #{"toolCall" => toolCall, "options" => options} := params
+    decision := self.cancelling ifTrue: [#cancel] ifFalse: [self.rule answer: toolCall]
+    self.questions := self.questions add: #{"toolCall" => toolCall, "decision" => decision}
+    kind := decision =:= #allow ifTrue: ["allow_once"] ifFalse: ["reject_once"]
+    option := options detect: [:each | (each at: "kind") =:= kind] ifNone: [nil]
+    outcome := (decision =:= #cancel or: [option isNil])
+      ifTrue: [#{"outcome" => "cancelled"}]
+      ifFalse: [#{"outcome" => "selected", "optionId" => (option at: "optionId")}]
+    self write: #{"jsonrpc" => "2.0", "id" => id, "result" => #{"outcome" => outcome}}
+
+  endOfTurn: message :: Dictionary -> Result(Dictionary, String) =>
+    self.turnId := nil
+    (AcpClient resultOf: message) match: [
+      Result ok: r -> (Result ok: (self collected merge: r));
+      Result error: e -> (Result error: e)
+    ]
+
+  /// What has come since the turn, or the `continue:with:cwd:`, began.
+  collected -> Dictionary =>
+    #{
+      "text" => self.text,
+      "usage" => self.usage,
+      "plan" => self.plan,
+      "questions" => self.questions,
+      "updates" => self.updates
+    }
+
+  forget -> Nil =>
+    self.text := ""
+    self.usage := #{}
+    self.plan := #()
+    self.questions := #()
+    self.updates := 0
+    nil
