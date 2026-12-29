@@ -1,0 +1,746 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// Where the turn is. `#cancelled` is one that ran out of time and has been asked to end.
+type DuoTurn = #none | #running | #cancelled
+
+/// DuoBackend — a session with GitLab Duo's CLI (`duo acp`), as an agent that **only reads**.
+/// It speaks the Agent Client Protocol, version 1: JSON-RPC, one message per line on stdio.
+///
+/// Rights: there is one level, "read". Duo runs in its plan mode, in which GitLab gives it
+/// no tool that writes files (before 19.2 it has one that runs git, but asks first), and with
+/// its own sandbox on. Every question it asks
+/// is refused, each time with an event "permission_denied". It gets no MCP servers. The
+/// session doesn't start if one of these can't be had ("unsafe_configuration"):
+/// - Duo is older than `minimumVersion`, or doesn't confirm the plan mode;
+/// - the sandbox needs something that isn't there (it exists on macOS and Linux only);
+/// - `~/.gitlab/duo/trusted_commands.json` exists, as it lets a program out of the sandbox;
+/// - the project has MCP servers for Duo, in `.gitlab/duo/mcp.json`.
+/// The last two are looked at before each turn as well.
+///
+/// Sign-in: Duo uses the one that is stored on this machine, by `glab auth login` or by
+/// `duo` itself. No token is taken or passed on, and of the environment only the variables
+/// of `DuoEnvironment` get through. The person's settings, hooks, plugins and MCP servers
+/// are left out (`DuoHome`). `AGENTS.md`, skills and rules of the project are still read, and
+/// so is `~/.agents`.
+///
+/// Usage: Duo doesn't say how many tokens it used, so `sessionResult usage` is empty and
+/// no token budget can hold. Only the time per turn does: after "turnTimeoutMs" the turn is
+/// cancelled, and if it hasn't ended after "cancelTimeoutMs" more, or then, Duo is stopped.
+///
+/// Resume: only a session whose last turn ended normally can be resumed, or go on. After any
+/// other the error is of the kind "resume_unsupported", and a new session is needed. The
+/// reason is that Duo asks an old question again, or repeats the old turn, in place of the
+/// new prompt. How a turn ended is noted on disk, so a crash of this node is noticed too.
+///
+/// Config: a plain Dictionary. A key that isn't one of these, or a value of the wrong type,
+/// fails `startSession` with the kind "invalid_option". All are optional: "command" (default
+/// "duo"; a program, or "glab duo cli --yes", and no other arguments), "permission" (only
+/// "read"), "readTimeoutMs" (60000; Duo signs in while it starts), "turnTimeoutMs" (1800000),
+/// "cancelTimeoutMs" (10000), "stateDir" (see `DuoHome`), "resumeSessionId", "model",
+/// "systemPrompt" (put before the first prompt), "env", "cleanEnv" and "commandPrefix". Of
+/// SessionOptions, "mcpServers" and "reasoning" are refused.
+///
+/// Secrets: agent output is kept out of status and crash reports, and isn't logged.
+typed Actor subclass: DuoBackend
+  late state: proc :: Subprocess
+  state: workspacePath :: String
+  state: onEvent :: Block(Dictionary, Object) | Nil = nil
+  state: command :: String = "duo"
+  state: readTimeoutMs :: Integer = 60000
+  state: turnTimeoutMs :: Integer = 1800000
+  state: cancelTimeoutMs :: Integer = 10000
+  state: stateDir :: String | Nil = nil
+  state: resumeSessionId :: String | Nil = nil
+  state: model :: String | Nil = nil
+  state: systemPrompt :: String | Nil = nil
+  state: env :: Dictionary = #{}
+  state: cleanEnv :: Boolean = false
+  state: commandPrefix :: List(String) = #()
+  /// What is wrong with the config, or nil. `startSession` fails then.
+  state: configProblem :: String | Nil = nil
+
+  /// The directory of `DuoHome`, once it is known.
+  state: homeRoot :: String | Nil = nil
+  /// The configuration directory of this session, while there is one.
+  state: configHome :: String | Nil = nil
+  /// The environment that Duo was started with.
+  state: given :: Dictionary = #{}
+  /// The note that the last turn ended well (`DuoHome noteEnded:in:`). Nil if there is none.
+  state: note :: String | Nil = nil
+  state: nextId :: Integer = 1
+  state: sessionId :: String | Nil = nil
+  /// Whether the session can take a prompt: it is new, or its last turn ended normally.
+  state: isUsable :: Boolean = false
+  /// Whether the next prompt has to carry `systemPrompt`.
+  state: isNew :: Boolean = true
+
+  state: turn :: DuoTurn = #none
+  state: promptId :: Integer = 0
+  state: deadline :: Integer = 0
+  /// What the agent has said since its last tool call, and in which message.
+  state: said :: String = ""
+  state: saidIn :: Object = nil
+  /// What the last turn ended with, once it has completed.
+  state: lastMessage :: String | Nil = nil
+  /// Lines of the running turn that should have been JSON and weren't read.
+  state: unreadLines :: Integer = 0
+
+  class secretState -> List(Symbol) =>
+    #(#env, #given, #said, #lastMessage, #systemPrompt)
+
+  class secretSelectors -> List(Symbol) =>
+    #(
+      #startSession, #startTurn:prompt:title:, #startTurn:prompt:pictures:title:, #streamStep,
+      #send:params:, #write:, #request:params:, #handle:, #note:, #say:in:, #answerQuestion:,
+      #refuse:, #emitEvent:, #ended:, #resultOf:, #promptFor:, #secrets, #sessionResult,
+      #emitDenied:toolUseId:input:
+    )
+
+  /// The oldest version of Duo that this was checked with.
+  class minimumVersion -> List(Integer) => #(10, 11, 0)
+
+  /// Duo doesn't report what it used.
+  class usageScope -> AgentUsageScope => #unknown
+
+  class namedVersion -> String =>
+    (self minimumVersion collect: [:part | part displayString]) join: "."
+
+  /// Spawns a new DuoBackend actor bound to the given workspace directory.
+  ///
+  /// `onEvent` gets Duo's messages as they are, under "raw". They are agent output, so
+  /// they can hold secrets: don't log or show them as they are.
+  class start: workspacePath :: String
+      config: config :: Dictionary
+      onEvent: callback :: Block(Dictionary, Object) | Nil -> DuoBackend =>
+    self spawnWith: (self settingsFrom: config
+      |> at: #workspacePath put: ((File absolutePath: workspacePath) valueOr: workspacePath)
+      |> at: #onEvent put: callback
+    )
+
+  /// The actor settings `config` asks for. A key that is missing or `null` takes its
+  /// default. With a `#configProblem` the values are not to be used.
+  class settingsFrom: config :: Dictionary -> Dictionary =>
+    problem := self problemIn: config
+    problem isNil ifFalse: [^#{#configProblem => problem}]
+    #(
+      #command, #readTimeoutMs, #turnTimeoutMs, #cancelTimeoutMs, #stateDir, #resumeSessionId,
+      #model, #systemPrompt, #env, #cleanEnv, #commandPrefix
+    )
+      inject: #{}
+      into: [:settings :: Dictionary :key :: Symbol |
+        value := config at: key asString ifAbsent: [nil]
+        value isNil ifTrue: [settings] ifFalse: [settings at: key put: value]
+      ]
+
+  /// What is wrong with `config`, or nil.
+  class problemIn: config :: Dictionary -> String | Nil =>
+    types := ConfigCheck commonTypes merge: #{
+      "permission" => #string,
+      "turnTimeoutMs" => #integer,
+      "cancelTimeoutMs" => #integer,
+      "stateDir" => #string
+    }
+    problem := ConfigCheck problemIn: config types: types
+    problem isNil ifFalse: [^problem]
+    permission := (config at: "permission" ifAbsent: [nil]) ifNil: ["read"]
+    permission =:= "read" ifFalse: [
+      ^"permission can only be ""read"" with Duo: an agent that edits files or runs commands isn't supported"
+    ]
+    servers :: Dictionary := (config at: "mcpServers" ifAbsent: [nil]) ifNil: [#{}]
+    servers isEmpty ifFalse: [^"mcpServers can't be used with Duo: here it gets none"]
+    (config at: "reasoning" ifAbsent: [nil]) isNil
+      ifFalse: [^"reasoning can't be set for Duo: it has no such setting"]
+    command := (config at: "command" ifAbsent: [nil]) ifNil: ["duo"]
+    (self isCommand: command) ifFalse: [
+      ^"command can only be a program, or ""glab duo cli --yes"": options of Duo's could give it more rights"
+    ]
+    #("readTimeoutMs", "turnTimeoutMs", "cancelTimeoutMs") do: [:key |
+      limit :: Integer := (config at: key ifAbsent: [nil]) ifNil: [1]
+      limit > 0 ifFalse: [^"{key} must be more than 0"]
+    ]
+    nil
+
+  /// Is `command` a program without arguments, or glab with those that start Duo?
+  class isCommand: command :: String -> Boolean =>
+    words := self splitCommand: command
+    words isEmpty ifTrue: [^false]
+    #(#(), #("duo", "cli", "--yes")) includes: words rest
+
+  class splitCommand: command :: String -> List(String) =>
+    (File exists: command)
+      ifTrue: [#(command)]
+      ifFalse: [(command splitOn: " ") reject: [:word | word isEmpty]]
+
+  // --- What can be told before Duo is started ---
+
+  /// Why Duo can't be held to reading only in `workspace`, or nil.
+  class objectionTo: workspace :: String
+      env: env :: Dictionary
+      prefix: prefix :: List(String) -> String | Nil =>
+    System osFamily =:= "win32" ifTrue: [^"Duo has no sandbox on Windows"]
+    trusted := (env at: "HOME" ifAbsent: [""]) ++ "/.gitlab/duo/trusted_commands.json"
+    (File entryType: trusted) isOk
+      ifTrue: [^"{trusted} exists, which can let a program out of Duo's sandbox. Remove it"]
+    servers := self projectServersIn: workspace
+    servers isNil ifFalse: [^"the project has MCP servers for Duo in {servers}"]
+    // With a prefix the CLI may be in a container, with programs of its own.
+    prefix isEmpty ifFalse: [^nil]
+    needed := System osPlatform =:= "darwin"
+      ifTrue: [#("sandbox-exec")]
+      ifFalse: [#("bwrap", "socat")]
+    missing := needed reject: [:name :: String | self is: name on: (env at: "PATH" ifAbsent: [""])]
+    missing isEmpty ifTrue: [^nil]
+    "Duo's sandbox needs a program that isn't there: {missing join: ", "}"
+
+  /// The file with MCP servers that Duo would find: in the root of the repository that
+  /// `dir` is in, or in `dir` if it is in none. Every directory in between is looked at too.
+  class projectServersIn: dir :: String -> String | Nil =>
+    (self directoriesOfProject: dir) collect: [:each | "{each}/.gitlab/duo/mcp.json"]
+      |> detect: [:file | (File entryType: file) isOk] ifNone: [nil]
+
+  /// `dir` and those above it up to the root of its repository; only `dir` if it is in none.
+  class directoriesOfProject: dir :: String -> List(String) =>
+    here := dir
+    all := #(dir)
+    // It is a file in a worktree. A link to nothing is none, for Duo too.
+    [(File isDirectory: "{here}/.git") or: [File exists: "{here}/.git"]] whileFalse: [
+      parent := File parentDirectory: here
+      parent =:= here ifTrue: [^#(dir)]
+      here := parent
+      all := all add: here
+    ]
+    all
+
+  class is: program :: String on: path :: String -> Boolean =>
+    (path splitOn: ":") anySatisfy: [:dir | dir =/= "" and: [File exists: "{dir}/{program}"]]
+
+  /// The words that start Duo. The sandbox is asked for as an option, not as a variable:
+  /// a version without it then doesn't start, instead of ignoring it.
+  class wordsFor: command :: String -> List(String) =>
+    (self splitCommand: command) ++ #("--sandbox", "true", "--log-level", "error", "acp")
+
+  // --- Reading Duo's messages ---
+
+  /// Why the agent that answered `initialize` with `answer` can't be used, or nil.
+  class objectionToAgent: answer :: Dictionary -> String | Nil =>
+    answer match: [
+      #{
+        "protocolVersion" => 1,
+        "agentInfo" => #{"name" => "gitlab-duo", "version" => version :: String}
+      } -> ((self isRecent: version)
+        ifTrue: [nil]
+        ifFalse: ["Duo is too old: {self namedVersion} or later is needed"]
+      );
+      _ -> "the program that was started isn't GitLab Duo, or speaks another protocol"
+    ]
+
+  class isRecent: version :: String -> Boolean =>
+    (version matchesRegex: "^\\d+\\.\\d+\\.\\d+") ifFalse: [^false]
+    numbers := ((version splitOn: "-") first splitOn: ".") collect: [:part | part asInteger]
+    (numbers zip: self minimumVersion) do: [:pair |
+      #(has, needs) := pair
+      has > needs ifTrue: [^true]
+      has < needs ifTrue: [^false]
+    ]
+    true
+
+  /// Does the answer to `session/set_config_option` say that the plan mode is on?
+  class isPlanning: answer :: Dictionary -> Boolean =>
+    options := answer at: "configOptions" ifAbsent: [nil]
+    options match: [
+      all :: List -> (all anySatisfy: [:each :: Object |
+        each match: [
+          #{"id" => "mode", "currentValue" => "plan"} -> true;
+          _ -> false
+        ]
+      ]
+      );
+      _ -> false
+    ]
+
+  /// The answer to a question: no, once. Without such an option, or if the turn is
+  /// being cancelled, there is only "cancelled". Nothing is ever allowed.
+  class refusalFrom: options :: Object isCancelled: isCancelled :: Boolean -> Dictionary =>
+    cancelled := #{"outcome" => "cancelled"}
+    isCancelled ifTrue: [^cancelled]
+    options match: [
+      all :: List -> all do: [:each :: Object |
+        each match: [
+          #{"kind" => "reject_once", "optionId" => id} ->
+            (^#{"outcome" => "selected", "optionId" => id});
+          _ -> nil
+        ]
+      ];
+      _ -> nil
+    ]
+    cancelled
+
+  class knownMethods -> List(String) =>
+    #("session/update", "session/request_permission")
+
+  /// The kind of failure `stderr` tells of, in our own words, or nil.
+  class failureReason: stderr :: String | Nil -> String | Nil =>
+    (StderrTail does: stderr say: #("error: unknown option"))
+      ifTrue: [^"a command-line option was not accepted; Duo may be too old"]
+    nil
+
+  /// What keeps `pictures` from being sent, or nil. For Duo that is any picture.
+  class problemInPictures: pictures :: List -> String | Nil =>
+    pictures isEmpty ifTrue: [nil] ifFalse: ["DuoBackend can't send pictures: Duo takes none"]
+
+  // --- Session ---
+
+  /// Starts Duo and opens the session, or resumes the one it was given. It can take up to
+  /// "readTimeoutMs" for each of up to three requests. A failed start leaves nothing behind.
+  startSession -> Result(Dictionary, AgentError) =>
+    Logger info: "duo session starting" metadata: #{"workspace" => self.workspacePath}
+    self.configProblem ifNotNil: [:problem | ^Result error: (DuoError invalidOption: problem)]
+    problem := DuoEnvironment problemIn: self.env
+    problem isNil ifFalse: [^Result error: (DuoError invalidEnvironment: problem)]
+    (self hasField: #proc)
+      ifTrue: [^Result error: (DuoError unsupported: "the session has been started already")]
+    started := [self openSession]
+      on: Error
+      do: [:e |
+        // An `onEvent` block may raise, say.
+        self stopProcess
+        e signal
+      ]
+    started isError ifTrue: [
+      Logger error: "duo session failed" metadata: #{"error" => started error kind}
+      self stopProcess
+    ]
+    started
+
+  openSession -> Result(Dictionary, AgentError) =>
+    env := DuoEnvironment from: self.env cleanEnv: self.cleanEnv
+    // Without one Duo asks the system for it, and the checks here would look elsewhere.
+    ((env at: "HOME" ifAbsent: [""]) startsWith: "/") ifFalse: [
+      System osFamily =:= "win32" ifFalse: [
+        ^Result error: (DuoError
+          invalidEnvironment: "HOME must be the path of a directory: Duo has its sign-in there"
+        )
+      ]
+    ]
+    // Duo looks for the project's files from there, whatever links led to it.
+    place := RealPath of: self.workspacePath
+    place isError ifTrue: [
+      ^Result error: (DuoError
+        unsafeConfiguration: "where the project really is can't be told: {place error}"
+      )
+    ]
+    self.workspacePath := place unwrap
+    objection := DuoBackend objectionTo: self.workspacePath env: env prefix: self.commandPrefix
+    objection isNil ifFalse: [^Result error: (DuoError unsafeConfiguration: objection)]
+    root := self.stateDir ifNil: [(DuoHome defaultRoot: env) ifNil: [""]]
+    home := (File absolutePath: root) valueOr: root
+    self.homeRoot := home
+    resumeId := self.resumeSessionId
+    self.note := resumeId isNil ifTrue: [nil] ifFalse: [DuoHome noteOf: resumeId in: home]
+    (resumeId isNil or: [self.note notNil]) ifFalse: [^Result error: DuoError resumeUnsupported]
+    made := DuoHome newConfigIn: home
+    made isError ifTrue: [
+      ^Result error: (DuoError
+        cannotStart: "the directory for Duo's configuration can't be made in {home}"
+        reason: nil
+      )
+    ]
+    self.configHome := made unwrap
+    self.given := DuoEnvironment complete: env configHome: made unwrap model: self.model
+    words := DuoBackend wordsFor: self.command
+    opened := CliProcess
+      open: words first
+      args: words rest
+      prefix: self.commandPrefix
+      env: self.given
+      cleanEnv: true
+      dir: self.workspacePath
+      errorClass: DuoError
+    opened isError ifTrue: [^Result error: opened error]
+    self.proc := opened unwrap
+    (self begin: resumeId) match: [
+      Result ok: _ -> nil;
+      Result error: e -> [^Result error: (self startError: e)] value
+    ]
+    Logger info: "duo session ready" metadata: #{"sessionId" => (LogSafe id: self.sessionId)}
+    Result ok: #{"threadId" => self.sessionId, "confirmed" => true}
+
+  /// `startup_failed` around an error of the conversation; the others say enough.
+  startError: e :: DuoError -> DuoError =>
+    (#("unsafe_configuration", "unknown_session") includes: e kind)
+      ifTrue: [e]
+      ifFalse: [DuoError startupFailed: e]
+
+  /// The requests that open the session, in the plan mode.
+  begin: resumeId :: String | Nil -> Result(Nil, DuoError) =>
+    initialized := self
+      request: "initialize"
+      params: #{
+        "protocolVersion" => 1,
+        "clientInfo" => #{"name" => "beamtalk-agents", "version" => "1.0"},
+        "clientCapabilities" => #{
+          "fs" => #{"readTextFile" => false, "writeTextFile" => false},
+          "terminal" => false
+        }
+      }
+    initialized isError ifTrue: [^Result error: initialized error]
+    objection := DuoBackend objectionToAgent: initialized unwrap
+    objection isNil ifFalse: [^Result error: (DuoError unsafeConfiguration: objection)]
+    place := #{"cwd" => self.workspacePath, "mcpServers" => #()}
+    opened := resumeId isNil
+      ifTrue: [self request: "session/new" params: place]
+      ifFalse: [self request: "session/resume" params: (place at: "sessionId" put: resumeId)]
+    opened isError ifTrue: [^Result error: opened error]
+    id := resumeId ifNil: [opened unwrap at: "sessionId" ifAbsent: [nil]]
+    id match: [
+      s :: String -> self.sessionId := s;
+      _ -> [^Result error: (DuoError requestFailed: "the answer names no session")] value
+    ]
+    planning := self
+      request: "session/set_config_option"
+      params: #{"sessionId" => id, "configId" => "mode", "value" => "plan"}
+    planning isError ifTrue: [^Result error: planning error]
+    (DuoBackend isPlanning: planning unwrap) ifFalse: [
+      ^Result
+        error: (DuoError unsafeConfiguration: "Duo doesn't confirm that it is in its plan mode")
+    ]
+    self.isNew := resumeId isNil
+    self.isUsable := true
+    Result ok: nil
+
+  terminate: _reason :: Object -> Nil => self stopProcess
+
+  /// Ends Duo and removes what was made for the session. Safe to call twice.
+  stopProcess -> Nil =>
+    (self hasField: #proc) ifTrue: [
+      self.proc close
+      self.proc stop
+      self clearField: #proc
+    ]
+    self.isUsable := false
+    self.turn := #none
+    self.configHome ifNotNil: [:dir :: String | DuoHome removeConfig: dir]
+    self.configHome := nil
+    nil
+
+  // --- Turns ---
+
+  /// Sends the prompt. The time limit of the turn begins.
+  startTurn: _sessionId :: String
+      prompt: prompt :: String
+      title: title :: String -> Result(Dictionary, AgentError) =>
+    Logger
+      info: "duo turn starting"
+      metadata: #{"title" => title, "prompt_length" => prompt length displayString}
+    self.turn =:= #none ifFalse: [
+      ^Result error: (DuoError unsupported: "a turn is running, and Duo takes one at a time")
+    ]
+    self.isUsable ifFalse: [^Result error: DuoError resumeUnsupported]
+    // Duo reads these files again for each turn.
+    objection := DuoBackend
+      objectionTo: self.workspacePath
+      env: self.given
+      prefix: self.commandPrefix
+    objection isNil ifFalse: [^Result error: (DuoError unsafeConfiguration: objection)]
+    id := self.sessionId ifNil: [""]
+    // From here until the turn has ended well, nobody else can go on with the session. If
+    // another process has done so since, this one can't.
+    self.isUsable := false
+    note := self.note
+    (note isNil or: [DuoHome claim: id note: note in: (self.homeRoot ifNil: [""])])
+      ifFalse: [^Result error: DuoError resumeUnsupported]
+    self.note := nil
+    self.said := ""
+    self.saidIn := nil
+    self.lastMessage := nil
+    self.unreadLines := 0
+    self.promptId := self
+      send: "session/prompt"
+      params: #{
+        "sessionId" => id,
+        "prompt" => #(#{"type" => "text", "text" => (self promptFor: prompt)})
+      }
+    self.isNew := false
+    self.turn := #running
+    self.deadline := (Time monotonic: #millisecond) + self.turnTimeoutMs
+    Result ok: #{"turnId" => self.promptId displayString}
+
+  /// `startTurn:prompt:title:` if there are no pictures. With any, an error of the kind
+  /// "unsupported", and nothing is sent.
+  startTurn: sessionId :: String
+      prompt: prompt :: String
+      pictures: pictures :: List(AgentPicture)
+      title: title :: String -> Result(Dictionary, AgentError) =>
+    problem := DuoBackend problemInPictures: pictures
+    problem isNil
+      ifTrue: [self startTurn: sessionId prompt: prompt title: title]
+      ifFalse: [Result error: (DuoError unsupported: problem)]
+
+  /// What is sent for `prompt`. It never begins with the caller's text: Duo would take a
+  /// "/" there for one of its commands, and "/feedback" publishes the text as an issue.
+  promptFor: prompt :: String -> String =>
+    notice := "You can only read here: you can't change files, run commands or use MCP servers, and every request to do so is refused."
+    instructions := self.isNew ifTrue: [self.systemPrompt] ifFalse: [nil]
+    parts := instructions isNil
+      ifTrue: [#(notice, prompt)]
+      ifFalse: [#(notice, instructions, prompt)]
+    parts join: "\n\n"
+
+  /// Reads the next message. Nil while the turn goes on, else how it ended.
+  streamStep -> Result(Dictionary, AgentError) | Nil =>
+    self.turn =:= #none ifTrue: [^Result error: (DuoError turnFailed: "no turn is running")]
+    remaining := self.deadline - (Time monotonic: #millisecond)
+    remaining <= 0 ifTrue: [^self outOfTime]
+    line := self.proc readLine: (remaining min: 1000)
+    line isNil ifTrue: [
+      exitCode := self.proc exitCode
+      exitCode isNil ifTrue: [^nil]
+      gone := self exitError: exitCode
+      self stopProcess
+      ^Result error: gone
+    ]
+    msg := self decode: line
+    msg isNil ifTrue: [^nil]
+    (self isAnswer: msg to: self.promptId) ifTrue: [^self ended: (self resultOf: msg)]
+    self handle: msg
+    nil
+
+  /// The limit of the turn has passed, or that of its cancelling.
+  outOfTime -> Result(Dictionary, AgentError) | Nil =>
+    self.turn =:= #cancelled ifTrue: [
+      Logger warn: "duo did not end the turn, stopping it"
+      self stopProcess
+      ^Result error: self turnTimeout
+    ]
+    Logger warn: "duo turn took too long, cancelling it"
+    self write: #{
+      "jsonrpc" => "2.0",
+      "method" => "session/cancel",
+      "params" => #{"sessionId" => self.sessionId}
+    }
+    self.turn := #cancelled
+    self.deadline := (Time monotonic: #millisecond) + self.cancelTimeoutMs
+    nil
+
+  /// How the turn ended. Only after a normal end can the session go on.
+  ended: answer :: Result(Dictionary, DuoError) -> Result(Dictionary, AgentError) =>
+    wasCancelled := self.turn =:= #cancelled
+    self.turn := #none
+    // Even if it ended by itself in the meantime: the caller is told one thing only.
+    wasCancelled ifTrue: [
+      self stopProcess
+      ^Result error: self turnTimeout
+    ]
+    answer isError ifTrue: [
+      Logger error: "duo turn failed"
+      ^Result error: (DuoError turnFailed: answer error detail displayString)
+    ]
+    (answer unwrap at: "stopReason" ifAbsent: [nil]) match: [
+      "end_turn" -> nil;
+      "cancelled" -> [^Result error: DuoError turnCancelled] value;
+      reason -> [
+        known := LogSafe word: reason known: #("refusal", "max_tokens", "max_turn_requests")
+        ^Result error: (DuoError turnFailed: "Duo ended the turn early ({known})")
+      ] value
+    ]
+    Logger info: "duo turn completed"
+    self.lastMessage := self.said =:= "" ifTrue: [nil] ifFalse: [self.said]
+    self.isUsable := true
+    noted := DuoHome noteEnded: (self.sessionId ifNil: [""]) in: (self.homeRoot ifNil: [""])
+    noted isError
+      ifTrue: [Logger warn: "duo session can't be resumed later: its end could not be noted"]
+      ifFalse: [self.note := noted unwrap]
+    Result ok: #{"status" => "completed", "message" => answer unwrap}
+
+  /// Timeout error in this backend's taxonomy (AgentBackend seam).
+  turnTimeout -> AgentError => DuoError turnTimeoutUnread: self.unreadLines
+
+  /// Always an error, of the kind "unsupported": the session has no MCP servers.
+  askMcpStatus -> Result(Nil, DuoError) =>
+    Result error: (DuoError unsupported: "DuoBackend uses no MCP servers")
+
+  // --- Steering ---
+
+  /// False: Duo takes no message while a turn runs.
+  canSteer -> Boolean => false
+
+  /// Always an error, of the kind "unsupported", and nothing is sent.
+  steer: _text :: String -> Result(String, DuoError) => self cannotSteer
+
+  steer: _text :: String pictures: _pictures :: List(AgentPicture) -> Result(String, DuoError) =>
+    self cannotSteer
+
+  takeBack: _id :: String -> Result(Nil, DuoError) => self cannotSteer
+
+  unreadMessages -> List(String) => #()
+
+  cannotSteer -> Result(Never, DuoError) =>
+    Result error: (DuoError unsupported: "DuoBackend can't give a message to a turn that runs")
+
+  // --- Messages ---
+
+  /// Sends a request and answers its id.
+  send: method :: String params: params :: Dictionary -> Integer =>
+    id := self.nextId
+    self.nextId := id + 1
+    Logger debug: "duo >> {method} (id={id})"
+    self write: #{"jsonrpc" => "2.0", "id" => id, "method" => method, "params" => params}
+    id
+
+  /// Writes a message. If Duo has exited it can't take it; its exit code and stderr are
+  /// still there to read, and say more than the failed write, so that isn't raised.
+  write: msg :: Dictionary -> Nil =>
+    line := Json generate: msg
+    [self.proc writeLine: line] on: Error do: [:_e | Logger warn: "duo did not take a message"]
+    nil
+
+  /// Sends a request and waits for its answer. What comes before is dealt with.
+  request: method :: String params: params :: Dictionary -> Result(Dictionary, DuoError) =>
+    id := self send: method params: params
+    limit := (Time monotonic: #millisecond) + self.readTimeoutMs
+    remaining := self.readTimeoutMs
+    [remaining > 0] whileTrue: [
+      line := self.proc readLine: (remaining min: 1000)
+      line isNil
+        ifTrue: [
+          exitCode := self.proc exitCode
+          exitCode isNil ifFalse: [^Result error: (self exitError: exitCode)]
+        ]
+        ifFalse: [
+          msg := self decode: line
+          msg isNil ifFalse: [
+            (self isAnswer: msg to: id) ifTrue: [^self resultOf: msg]
+            self handle: msg
+          ]
+        ]
+      remaining := limit - (Time monotonic: #millisecond)
+    ]
+    Result error: (DuoError responseTimeout: method)
+
+  /// The message on `line`, or nil. Only its size is logged.
+  decode: line :: Binary -> Dictionary | Nil =>
+    msg := CodexClient decodeObject: line
+    Logger debug: (LogSafe line: "duo <<" bytes: line)
+    (msg isNil and: [CliText isObjectLine: line]) ifTrue: [
+      self.unreadLines := self.unreadLines + 1
+      Logger warn: (LogSafe line: "duo could not read a line, dropping it" bytes: line)
+    ]
+    msg
+
+  isAnswer: msg :: Dictionary to: id :: Integer -> Boolean =>
+    (msg includesKey: "method") not and: [(msg at: "id" ifAbsent: [nil]) =:= id]
+
+  /// The result in an answer, or its error. Duo's words are cleaned of secrets.
+  resultOf: msg :: Dictionary -> Result(Dictionary, DuoError) =>
+    msg match: [
+      #{"error" => #{"code" => -32000}} ->
+        (Result error: (DuoError
+          requestFailed: "not signed in: run `glab auth login` in a terminal of this machine"
+        )
+        );
+      #{"error" => #{"code" => -32002, "message" => text :: String}} ->
+        (Result error: (DuoError unknownSession: (ErrorText clean: text secrets: self secrets)));
+      #{"error" => #{"message" => text :: String}} ->
+        (Result error: (DuoError requestFailed: (ErrorText clean: text secrets: self secrets)));
+      #{"error" => _} -> (Result error: (DuoError requestFailed: "no reason was given"));
+      #{"result" => result :: Dictionary} -> (Result ok: result);
+      _ -> (Result ok: #{})
+    ]
+
+  secrets -> List =>
+    ErrorText
+      secretsIn: (CliProcess secretsOf: self.given cleanEnv: true)
+      mcpServers: #{}
+      inherited: #()
+
+  exitError: exitCode :: Integer -> DuoError =>
+    stderr := StderrTail of: self.proc secrets: self secrets
+    (DuoError portExit: exitCode reason: (DuoBackend failureReason: stderr)) withStderr: stderr
+
+  /// Deals with a message that is not the answer waited for.
+  handle: msg :: Dictionary -> Nil =>
+    msg match: [
+      #{"method" => "session/request_permission", "id" => _} -> (self answerQuestion: msg);
+      #{"method" => _, "id" => _} -> (self refuse: msg);
+      #{"method" => "session/update", "params" => #{"update" => update :: Dictionary}} -> [
+        self note: update
+        self emitEvent: msg
+      ] value;
+      #{"method" => _} -> (self emitEvent: msg);
+      _ -> nil
+    ]
+    nil
+
+  /// Keeps what the agent says after its last tool call. Duo's own notices come as text
+  /// too, but in no message of the agent.
+  note: update :: Dictionary -> Nil =>
+    update match: [
+      #{"sessionUpdate" => "tool_call"} -> [
+        self.said := ""
+        self.saidIn := nil
+      ] value;
+      #{"sessionUpdate" => "agent_message_chunk", "content" => #{"text" => more :: String}} ->
+        (self say: more in: (update at: "messageId" ifAbsent: [nil]));
+      _ -> nil
+    ]
+    nil
+
+  say: more :: String in: messageId :: Object -> Nil =>
+    messageId isNil ifTrue: [^nil]
+    messageId =:= self.saidIn ifFalse: [self.said := ""]
+    self.saidIn := messageId
+    self.said := self.said ++ more
+    nil
+
+  /// Refuses whatever is asked.
+  answerQuestion: msg :: Dictionary -> Nil =>
+    params := CodexClient paramsOf: msg
+    refusal := DuoBackend
+      refusalFrom: (params at: "options" ifAbsent: [nil])
+      isCancelled: self.turn =:= #cancelled
+    self write: #{"jsonrpc" => "2.0", "id" => (msg at: "id"), "result" => #{"outcome" => refusal}}
+    call := CodexClient objectOr: (params at: "toolCall" ifAbsent: [nil])
+    #{?"title" => title, ?"kind" => kind, ?"toolCallId" => callId, ?"rawInput" => input} := call
+    self
+      emitDenied: ((title ifNil: [kind]) ifNil: ["unknown"])
+      toolUseId: callId
+      input: (CodexClient objectOr: input)
+
+  /// A request that this client doesn't know, such as one to write a file for Duo.
+  refuse: msg :: Dictionary -> Nil =>
+    self write: #{
+      "jsonrpc" => "2.0",
+      "id" => (msg at: "id"),
+      "error" => #{"code" => -32601, "message" => "not supported by this client"}
+    }
+    self emitDenied: (msg at: "method") toolUseId: nil input: (CodexClient paramsOf: msg)
+
+  /// Tells `onEvent` of a refusal, without the session's secrets.
+  emitDenied: tool :: Object toolUseId: toolUseId :: Object input: input :: Dictionary -> Nil =>
+    secrets := self secrets
+    self emitEvent: (CodexClient
+      deniedEvent: (ErrorText redact: tool displayString secrets: secrets)
+      toolUseId: (ErrorText redactIn: toolUseId secrets: secrets)
+      input: (ErrorText redactIn: input secrets: secrets)
+    )
+
+  /// The shape of the other backends' events. "usage" is nil, as Duo doesn't tell it: the
+  /// numbers of its "usage_update" say how full the context is.
+  emitEvent: msg :: Dictionary -> Nil =>
+    self.onEvent ifNotNil: [:block |
+      block value: #{
+        "raw" => msg,
+        "method" => (msg at: "method" ifAbsent: [nil]),
+        "usage" => nil,
+        "rateLimits" => nil,
+        "timestamp" => (DateTime now asTimestamp * 1000)
+      }
+    ]
+    nil
+
+  /// Backend-neutral summary of the session so far. `usage` is empty, which is not zero:
+  /// Duo doesn't say what it used. The transcript is kept by GitLab, so there is no file.
+  sessionResult -> SessionResult =>
+    result := SessionResult sessionId: self.sessionId usage: #{} transcript: nil
+    result withText: self.lastMessage

@@ -19,13 +19,15 @@ type AgentUsageScope = #turn | #session | #unknown
 ///   so is cached input: `input` is what was neither read from nor written to
 ///   the cache, and `total` is `input` plus `output`.
 /// - Codex (`#session`): the thread's running total, as the app-server gives it.
+/// - Duo (`#unknown`): nothing. The dictionary is empty, since Duo doesn't say how many
+///   tokens it used. An empty one is never to be read as 0.
 ///
 /// `sessionUsage` is nil, or the session's running totals with all that `usage`
 /// leaves out: `{"input", "output", "cacheRead", "cacheCreation", "total"}`, the
 /// last being the sum of the other four. ClaudeBackend takes it from the
 /// `modelUsage` of a `result`, summed over the models: subagents and both kinds
 /// of cached input are in it. It is nil until a `result` has reported tokens.
-/// CodexClient leaves it nil, since its `usage` is already a running total.
+/// CodexClient leaves it nil, since its `usage` is already a running total, and DuoBackend too.
 ///
 /// `text` answers the message the latest turn ended with (Claude: the `result`
 /// of the turn; Codex: its last `agentMessage`): nil until a turn has

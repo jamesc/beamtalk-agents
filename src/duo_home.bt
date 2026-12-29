@@ -1,0 +1,103 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// DuoHome — what `DuoBackend` keeps on disk, in a directory that only its owner can read:
+///
+/// - `config-<uuid>`: a configuration directory for one session, with nothing in it that
+///   gives Duo more rights (its own has hooks, MCP servers, plugins and permissions).
+///   It is removed with the session; one that a killed node left goes after a week.
+/// - `ended/<hash>`: a note for each session whose last turn ended as it should. Only such a
+///   session can be resumed, so a missing one is never a risk. It goes after 30 days.
+///
+/// By default it is in the user's state directory and not in the temporary one, since a
+/// sandbox of Duo lets commands write there.
+internal typed Object subclass: DuoHome
+
+  /// The settings of a session: no web search, and no telemetry, which the person may
+  /// have turned off in the settings that Duo doesn't read here.
+  class settings -> Dictionary =>
+    #{"webSearch" => #{"enabled" => false}, "telemetry" => #{"enabled" => false}}
+
+  /// The default for `root`, or nil if `env` doesn't say where the user's files are.
+  class defaultRoot: env :: Dictionary -> String | Nil =>
+    state := env at: "XDG_STATE_HOME" ifAbsent: [""]
+    state =:= "" ifFalse: [^"{state}/beamtalk-agents/duo"]
+    home := env at: "HOME" ifAbsent: [""]
+    home =:= "" ifTrue: [nil] ifFalse: ["{home}/.local/state/beamtalk-agents/duo"]
+
+  /// Makes a configuration directory and answers its path, the `XDG_CONFIG_HOME` for Duo.
+  class newConfigIn: root :: String -> Result(String, Exception) =>
+    config := "{root}/config-{Uuid v4 asString}"
+    made := Result tryDo: [
+      self prepare: root
+      // Best effort: what is left over must not fail this session.
+      Result tryDo: [self sweep: root]
+      self prepare: config
+      (File mkdirAll: "{config}/gitlab/duo") unwrap
+      (File writeAll: "{config}/gitlab/duo/settings.json" contents: (Json generate: self settings)
+      ) unwrap
+      config
+    ]
+    made isError ifTrue: [File deleteAll: config]
+    made
+
+  class prepare: dir :: String -> Nil =>
+    (File mkdirAll: dir) unwrap
+    PrivateFile close: dir mode: 8r700
+
+  class removeConfig: config :: String -> Nil =>
+    File deleteAll: config
+    nil
+
+  class markFor: sessionId :: String in: root :: String -> String =>
+    "{root}/ended/{(Digest sha256: sessionId) asHex}"
+
+  /// What the note says that the last turn of the session ended as it should, or nil.
+  class noteOf: sessionId :: String in: root :: String -> String | Nil =>
+    (File readAll: (self markFor: sessionId in: root))
+      ifOk: [:note | note =:= "" ifTrue: [nil] ifFalse: [note]]
+      ifError: [:_ | nil]
+
+  /// Notes that the last turn of the session ended as it should, and answers the note,
+  /// which is another one each time.
+  class noteEnded: sessionId :: String in: root :: String -> Result(String, Exception) =>
+    mark := self markFor: sessionId in: root
+    // Written under another name first, so that there is a whole note or none.
+    draft := "{mark}.{Uuid v4 asString}"
+    noted := Result tryDo: [
+      self prepare: "{root}/ended"
+      note := Uuid v4 asString
+      (File writeAll: draft contents: note) unwrap
+      (File rename: draft to: mark) unwrap
+      note
+    ]
+    noted isError ifTrue: [File delete: draft]
+    noted
+
+  /// Takes `note` back, so that nobody else can go on with the session. False if it isn't
+  /// there any more: another process has the session then, or had it in the meantime.
+  /// Of two that try at the same time, only one can remove the file.
+  class claim: sessionId :: String note: note :: String in: root :: String -> Boolean =>
+    (self noteOf: sessionId in: root) =:= note
+      and: [(File delete: (self markFor: sessionId in: root)) isOk]
+
+  class sweep: root :: String -> Nil =>
+    self sweep: root olderThan: 7 * 86400 if: [:name | name startsWith: "config-"]
+    self sweep: "{root}/ended" olderThan: 30 * 86400 if: [:_ | true]
+
+  class sweep: dir :: String
+      olderThan: seconds :: Integer
+      if: ours :: Block(String, Boolean) -> Nil =>
+    (File isDirectory: dir) ifFalse: [^nil]
+    now := DateTime now asTimestamp
+    (File listDirectory: dir) unwrap do: [:name :: String |
+      path := "{dir}/{name}"
+      (ours value: name) ifTrue: [
+        // Another node may remove it while we look.
+        Result tryDo: [
+          now - (File lastModified: path) unwrap asTimestamp > seconds
+            ifTrue: [File deleteAll: path]
+        ]
+      ]
+    ]
+    nil

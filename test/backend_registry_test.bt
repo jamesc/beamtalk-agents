@@ -7,33 +7,34 @@ TestCase subclass: BackendRegistryTest
 
   testStandardRegistersTheBuiltIns =>
     registry := BackendRegistry standard
-    self assert: registry types equals: #("claude-code", "codex")
+    self assert: registry types equals: #("claude-code", "codex", "duo")
     self assert: (registry backendFor: "claude-code") equals: ClaudeBackend
     self assert: (registry backendFor: "codex") equals: CodexClient
+    self assert: (registry backendFor: "duo") equals: DuoBackend
     self assert: (registry includesType: "codex")
-    self deny: (registry includesType: "duo")
+    self deny: (registry includesType: "other")
 
   testUnknownTypeRaisesStructuredErrorNamingTypeAndRegistered =>
-    caught := [BackendRegistry standard backendFor: "duo"] on: Error do: [:e | e]
+    caught := [BackendRegistry standard backendFor: "other"] on: Error do: [:e | e]
     self assert: caught kind equals: #not_found
-    self assert: (caught hint includesSubstring: """duo""")
-    self assert: (caught hint includesSubstring: "claude-code, codex")
+    self assert: (caught hint includesSubstring: """other""")
+    self assert: (caught hint includesSubstring: "claude-code, codex, duo")
 
   testUnknownTypeIsCatchableByKind =>
-    self should: [BackendRegistry standard backendFor: "duo"] raise: #not_found
+    self should: [BackendRegistry standard backendFor: "other"] raise: #not_found
 
   testRegisterAddsABackendWithoutChangingTheOriginal =>
     standard := BackendRegistry standard
-    extended := standard register: "duo" class: StubBackend
-    self assert: (extended backendFor: "duo") equals: StubBackend
-    self assert: extended types equals: #("claude-code", "codex", "duo")
-    self assert: standard types equals: #("claude-code", "codex")
+    extended := standard register: "other" class: StubBackend
+    self assert: (extended backendFor: "other") equals: StubBackend
+    self assert: extended types equals: #("claude-code", "codex", "duo", "other")
+    self assert: standard types equals: #("claude-code", "codex", "duo")
 
   testStartTypeStartsTheRegisteredBackendWithOptionsMerged =>
-    registry := BackendRegistry standard register: "duo" class: StubBackend
+    registry := BackendRegistry standard register: "other" class: StubBackend
     options := SessionOptions new withModel: "m" |> withReasoning: "low"
     started := registry
-      startType: "duo"
+      startType: "other"
       workspace: "/w"
       config: #{"command" => "duo"}
       options: options

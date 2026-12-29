@@ -4,16 +4,18 @@
 /// BackendRegistry — maps a harness type string to a backend class.
 ///
 /// An immutable value: `standard` answers the built-ins (`claude-code`,
-/// `codex`) and `register:class:` answers a new registry with one more entry,
-/// so adding a backend (say `duo`) is one registration and callers that start
+/// `codex`, `duo`) and `register:class:` answers a new registry with one more entry,
+/// so adding a backend is one registration and callers that start
 /// sessions through `startType:...` need no change. A registered class
-/// answers `start:config:onEvent:` (as ClaudeBackend and CodexClient do).
+/// answers `start:config:onEvent:` (as the built-in ones do).
 typed Value subclass: BackendRegistry
   field: backends :: Dictionary = #{}
 
   /// The built-in backends.
   class standard -> BackendRegistry =>
-    BackendRegistry new: #{#backends => #{"claude-code" => ClaudeBackend, "codex" => CodexClient}}
+    BackendRegistry new: #{
+      #backends => #{"claude-code" => ClaudeBackend, "codex" => CodexClient, "duo" => DuoBackend}
+    }
 
   /// A registry with `type` mapped to `backendClass` (replacing any earlier entry).
   register: type :: String class: backendClass :: Object -> BackendRegistry =>

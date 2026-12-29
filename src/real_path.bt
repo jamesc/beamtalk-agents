@@ -1,0 +1,52 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// RealPath — a path without symbolic links, as the system resolves it. A program that
+/// is started in a directory sees this one, whatever the directory was called.
+internal typed Object subclass: RealPath
+
+  /// The real path of `path`. A part that doesn't exist is kept as it is. An error if a
+  /// link can't be read, or after 40 links, where the system gives up as well. On Windows
+  /// it is only the absolute path.
+  class of: path :: String -> Result(String, String) =>
+    absolute := (File absolutePath: path) valueOr: path
+    System osFamily =:= "win32" ifTrue: [^Result ok: absolute]
+    parts := absolute splitOn: "/"
+    here := ""
+    links := 0
+    [parts isEmpty] whileFalse: [
+      part := parts first
+      parts := parts rest
+      (part =:= "" or: [part =:= "."]) ifFalse: [
+        part =:= ".."
+          ifTrue: [here := self above: here]
+          ifFalse: [
+            target := (File readLink: "{here}/{part}") valueOr: ""
+            target =:= ""
+              ifTrue: [
+                here := "{here}/{part}"
+                (self isUnknown: here) ifTrue: [^Result error: "a link in it can't be read"]
+              ]
+              ifFalse: [
+                links := links + 1
+                links > 40 ifTrue: [^Result error: "it has too many links"]
+                (target startsWith: "/") ifTrue: [here := ""]
+                parts := (target splitOn: "/") ++ parts
+              ]
+          ]
+      ]
+    ]
+    Result ok: (here =:= "" ifTrue: ["/"] ifFalse: [here])
+
+  /// Can't it be told what is at `path`, of which `readLink:` gave no target? It is known if
+  /// there is nothing, or something that isn't a link.
+  class isUnknown: path :: String -> Boolean =>
+    (File entryType: path)
+      ifOk: [:type | type =:= #symlink]
+      ifError: [:e | e kind =/= #file_not_found]
+
+  /// The directory above `path`, in which "" is the root.
+  class above: path :: String -> String =>
+    path =:= "" ifTrue: [^""]
+    above := File parentDirectory: path
+    above =:= "/" ifTrue: [""] ifFalse: [above]

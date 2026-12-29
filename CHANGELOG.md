@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `DuoBackend`, type `duo`: GitLab Duo's CLI (`duo acp`) as an agent that only reads. It runs in
+  Duo's plan mode and sandbox, every question is refused, and it doesn't start without them.
+  It takes no token, says nothing about tokens used (`usage` is empty), and resumes only a
+  session whose last turn ended normally. Nothing uses it unless a config names it. The README
+  says what it needs, and `scripts/check_duo.py` checks that with your own `duo` (BT-7394).
+- `BackendRegistry standard` has `duo` as a third type. If you registered your own under that
+  name, it still replaces the built-in one.
+
 ## 0.5.0
 
 ### Added

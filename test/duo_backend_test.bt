@@ -1,0 +1,595 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// DuoBackend with a stand-in for `duo acp`: what Duo is told and refused, when it isn't
+// started, how turns end, and when a session can be resumed. Duo's sandbox doesn't exist
+// on Windows, so there only the refusal is tested.
+
+TestCase subclass: DuoBackendTest
+
+  onWindows -> Boolean => System osFamily =:= "win32"
+
+  dirFor: name :: String -> String => "target/bt-test-tmp/duo-{name}"
+
+  /// A backend with the fake, `more` in its config, and its events in `events`.
+  start: name :: String script: script :: Dictionary with: more :: Dictionary -> DuoBackend =>
+    self start: name script: script with: more events: nil
+
+  start: name :: String
+      script: script :: Dictionary
+      with: more :: Dictionary
+      events: events :: Ets | Nil -> DuoBackend =>
+    config := FakeDuo in: (self dirFor: name) script: script
+    self restart: name config: (config merge: more) events: events
+
+  restart: name :: String config: config :: Dictionary events: events :: Ets | Nil -> DuoBackend =>
+    sink := events isNil
+      ifTrue: [nil]
+      ifFalse: [[:event :: Dictionary | events at: events size put: event]]
+    DuoBackend start: (self dirFor: name) ++ "/project" config: config onEvent: sink
+
+  /// Runs a turn to its end.
+  turnOf: backend :: DuoBackend -> Result(Dictionary, AgentError) =>
+    self turnOf: backend prompt: "Look."
+
+  turnOf: backend :: DuoBackend prompt: prompt :: String -> Result(Dictionary, AgentError) =>
+    begun := backend startTurn: "4711" prompt: prompt title: "T"
+    begun isError ifTrue: [^begun]
+    ended :: Result(Dictionary, AgentError) | Nil := nil
+    limit := (Time monotonic: #millisecond) + 8000
+    [ended isNil and: [(Time monotonic: #millisecond) < limit]]
+      whileTrue: [ended := backend streamStep]
+    ended ifNil: [Result error: backend turnTimeout]
+
+  /// `startSession` fails with `kind`, and nothing is left. Answers the error.
+  refused: backend :: DuoBackend in: name :: String kind: kind :: String -> AgentError =>
+    opened := backend startSession
+    backend stop
+    self assert: opened isError
+    self assert: opened error kind equals: kind
+    self assert: (self configsIn: name) equals: #()
+    opened error
+
+  /// The same, and Duo wasn't even started.
+  neverStarted: backend :: DuoBackend in: name :: String kind: kind :: String -> AgentError =>
+    error := self refused: backend in: name kind: kind
+    self deny: (File exists: (self dirFor: name) ++ "/args.txt")
+    error
+
+  configsIn: name :: String -> List =>
+    ((File listDirectory: (self dirFor: name) ++ "/state") valueOr: #())
+      select: [:each | each startsWith: "config-"]
+
+  // --- what Duo is told ---
+  testDuoIsStartedInItsSandboxAndPlanMode =>
+    self onWindows ifTrue: [^self]
+    backend := self start: "plan" script: #{} with: #{"model" => "some-model"}
+    opened := backend startSession
+    self assert: opened unwrap equals: #{"threadId" => "4711", "confirmed" => true}
+    dir := self dirFor: "plan"
+    self
+      assert: ((File readAll: "{dir}/args.txt") unwrap splitOn: "\n")
+      equals: #("--sandbox", "true", "--log-level", "error", "acp")
+    self
+      assert: (FakeDuo methodsIn: dir)
+      equals: #("initialize", "session/new", "session/set_config_option")
+    sent := FakeDuo receivedIn: dir
+    self
+      assert: (((sent at: 2) at: "params") at: "mcpServers")
+      equals: #()
+    self
+      assert: ((sent at: 3) at: "params")
+      equals: #{"sessionId" => "4711", "configId" => "mode", "value" => "plan"}
+    env := (File readAll: "{dir}/env.txt") unwrap splitOn: "\n"
+    self assert: (env includes: "GITLAB_DUO_MODEL=some-model")
+    self
+      assert: (Json parse: (File readAll: "{dir}/settings.json") unwrap) unwrap
+      equals: DuoHome settings
+    self
+      assert: (self configsIn: "plan") size
+      equals: 1
+    backend stopProcess
+    self assert: (self configsIn: "plan") equals: #()
+    backend stopProcess
+    backend stop
+
+  testOnlyTheVariablesNamedForDuoAreInherited =>
+    self onWindows ifTrue: [^self]
+    System setEnv: "GITLAB_DANGEROUSLY_SKIP_PERMISSIONS" value: "true"
+    System setEnv: "GITLAB_TOKEN" value: "PLANTED"
+    System setEnv: "DUO_TEST_PLANTED" value: "x"
+    backend := self start: "inherit" script: #{} with: #{"cleanEnv" => false}
+    opened := backend startSession
+    backend stop
+    System unsetEnv: "GITLAB_DANGEROUSLY_SKIP_PERMISSIONS"
+    System unsetEnv: "GITLAB_TOKEN"
+    System unsetEnv: "DUO_TEST_PLANTED"
+    self assertOk: opened
+    env := (File readAll: (self dirFor: "inherit") ++ "/env.txt") unwrap splitOn: "\n"
+    names := env collect: [:line | (line splitOn: "=") first]
+    self assert: (names includes: "XDG_CONFIG_HOME")
+    self deny: (names includes: "DUO_TEST_PLANTED")
+    // The VM of the stand-in adds others, which aren't Duo's.
+    self assert: (names select: [:name | name startsWith: "GITLAB_"]) equals: #()
+
+  testAnInheritedProxyPasswordIsKeptOutOfErrors =>
+    self onWindows ifTrue: [^self]
+    proxy := "http://bob:hunter2secret@proxy.invalid:3128"
+    old := System getEnv: "ALL_PROXY"
+    System setEnv: "ALL_PROXY" value: proxy
+    answers := #{"session/new" => (FakeDuo error: -32603 message: "failed via {proxy}")}
+    more := #{"cleanEnv" => false}
+    backend := self start: "proxy" script: #{#answers => answers} with: more
+    error := self refused: backend in: "proxy" kind: "startup_failed"
+    old isNil
+      ifTrue: [System unsetEnv: "ALL_PROXY"]
+      ifFalse: [System setEnv: "ALL_PROXY" value: old]
+    self assert: (error displayString includesSubstring: "failed via")
+    self deny: (error displayString includesSubstring: "hunter2secret")
+
+  testWithoutAHomeItIsNotStarted =>
+    self onWindows ifTrue: [^self]
+    config := FakeDuo in: (self dirFor: "nohome") script: #{}
+    env :: Dictionary := config at: "env"
+    #(env removeKey: "HOME", env at: "HOME" put: "", env at: "HOME" put: "home") do: [:bad |
+      backend := self restart: "nohome" config: (config at: "env" put: bad) events: nil
+      self neverStarted: backend in: "nohome" kind: "invalid_environment"
+    ]
+
+  testATokenOrAnyOtherVariableIsRefused =>
+    #("GITLAB_TOKEN", "GITLAB_OAUTH_TOKEN", "DUO_SANDBOX_ENABLED", "XDG_CONFIG_HOME", "ANY")
+      do: [:name |
+        config := FakeDuo in: (self dirFor: "token") script: #{}
+        env :: Dictionary := config at: "env"
+        more := #{"env" => (env at: name put: "PLANTED")}
+        backend := self restart: "token" config: (config merge: more) events: nil
+        error := self neverStarted: backend in: "token" kind: "invalid_environment"
+        self assert: (error displayString includesSubstring: name)
+        self deny: (error displayString includesSubstring: "PLANTED")
+      ]
+
+  // --- when it isn't started ---
+  testEverythingButReadingIsRefused =>
+    #(
+      #{"permission" => "edit"},
+      #{"permission" => "commands"},
+      #{"mcpServers" => #{"s" => #{"command" => "x"}}},
+      #{"reasoning" => "high"},
+      #{"allowedTools" => #("Bash")},
+      #{"turnTimeoutMs" => 0},
+      #{"command" => " "},
+      #{"command" => "duo --enable-project-hooks"},
+      #{"command" => "duo --gitlab-auth-token PLANTED"},
+      #{"command" => "glab duo cli --yes --dangerously-skip-permissions"}
+    )
+      do: [:more |
+        backend := self start: "option" script: #{} with: more
+        self neverStarted: backend in: "option" kind: "invalid_option"
+      ]
+    problem := DuoBackend problemIn: #{"permission" => "edit"}
+    self assert: (problem includesSubstring: "can only be ""read""")
+    self assert: (DuoBackend problemIn: #{"permission" => "read", "mcpServers" => #{}}) equals: nil
+    self assert: (DuoBackend problemIn: #{"command" => "/opt/glab duo cli --yes"}) equals: nil
+
+  testWindowsHasNoSandbox =>
+    self onWindows ifFalse: [^self]
+    objection := DuoBackend objectionTo: "." env: #{} prefix: #()
+    self assert: (objection includesSubstring: "Windows")
+
+  testTrustedCommandsStopTheStart =>
+    self onWindows ifTrue: [^self]
+    backend := self start: "trusted" script: #{} with: #{}
+    folder := (self dirFor: "trusted") ++ "/home/.gitlab/duo"
+    (File mkdirAll: folder) unwrap
+    (File writeAll: "{folder}/trusted_commands.json" contents: "\{}") unwrap
+    self neverStarted: backend in: "trusted" kind: "unsafe_configuration"
+
+  testMcpServersOfTheProjectStopTheStart =>
+    self onWindows ifTrue: [^self]
+    // The directory itself, one below it, and one that is somewhere else by its name.
+    #("project", "project/sub/deeper", "link") do: [:place |
+      config := FakeDuo in: (self dirFor: "servers") script: #{}
+      dir := (File absolutePath: (self dirFor: "servers")) unwrap
+      (File mkdirAll: "{dir}/project/sub/deeper") unwrap
+      (File makeSymlink: "{dir}/link" to: "project/sub") unwrap
+      (File mkdirAll: "{dir}/project/.git") unwrap
+      (File mkdirAll: "{dir}/project/.gitlab/duo") unwrap
+      (File writeAll: "{dir}/project/.gitlab/duo/mcp.json" contents: "\{}") unwrap
+      backend := DuoBackend start: "{dir}/{place}" config: config onEvent: nil
+      self neverStarted: backend in: "servers" kind: "unsafe_configuration"
+    ]
+
+  testServersThatComeLaterStopTheNextTurn =>
+    self onWindows ifTrue: [^self]
+    backend := self start: "later" script: #{} with: #{}
+    self assertOk: backend startSession
+    self assertOk: (self turnOf: backend)
+    folder := (self dirFor: "later") ++ "/project/.gitlab/duo"
+    (File mkdirAll: folder) unwrap
+    (File writeAll: "{folder}/mcp.json" contents: "\{}") unwrap
+    self assert: (self turnOf: backend) error kind equals: "unsafe_configuration"
+    // Nothing was sent, so the session is as good as before.
+    (File deleteAll: folder) unwrap
+    self assertOk: (self turnOf: backend)
+    backend stop
+
+  testTheRealPathOfADirectory =>
+    self onWindows ifTrue: [^self]
+    dir := (RealPath of: "target/bt-test-tmp/real") unwrap
+    File deleteAll: dir
+    (File mkdirAll: "{dir}/a/b") unwrap
+    (File makeSymlink: "{dir}/one" to: "a/b") unwrap
+    (File makeSymlink: "{dir}/two" to: "{dir}/one") unwrap
+    (File makeSymlink: "{dir}/round" to: "round") unwrap
+    self assert: (RealPath of: "{dir}/one") unwrap equals: "{dir}/a/b"
+    self assert: (RealPath of: "{dir}/two/./c") unwrap equals: "{dir}/a/b/c"
+    // Above the target, not above the link.
+    self assert: (RealPath of: "{dir}/two/..") unwrap equals: "{dir}/a"
+    self assert: (RealPath of: "/..") unwrap equals: "/"
+    self assert: (RealPath of: "{dir}/round") isError
+    backend := DuoBackend
+      start: "{dir}/round"
+      config: (FakeDuo in: "{dir}/fake" script: #{})
+      onEvent: nil
+    self assert: backend startSession error kind equals: "unsafe_configuration"
+    backend stop
+
+  testAGitLinkToNothingIsNoRepository =>
+    self onWindows ifTrue: [^self]
+    dir := (RealPath of: (self dirFor: "nogit")) unwrap
+    File deleteAll: dir
+    (File mkdirAll: "{dir}/repo/.git") unwrap
+    (File mkdirAll: "{dir}/repo/sub") unwrap
+    (File mkdirAll: "{dir}/repo/.gitlab/duo") unwrap
+    (File makeSymlink: "{dir}/repo/sub/.git" to: "nowhere") unwrap
+    (File writeAll: "{dir}/repo/.gitlab/duo/mcp.json" contents: "\{}") unwrap
+    self deny: (DuoBackend projectServersIn: "{dir}/repo/sub") isNil
+
+  testAnEmptyNoteIsNone =>
+    dir := self dirFor: "note"
+    File deleteAll: dir
+    name := File fileName: (DuoHome markFor: "s" in: dir)
+    self assert: (name matchesRegex: "^[0-9a-f]\{64}$")
+    note := (DuoHome noteEnded: "s" in: dir) unwrap
+    self assert: (DuoHome noteOf: "s" in: dir) equals: note
+    self deny: (DuoHome claim: "s" note: "another" in: dir)
+    self assert: (DuoHome claim: "s" note: note in: dir)
+    self deny: (DuoHome claim: "s" note: note in: dir)
+    (File writeAll: (DuoHome markFor: "s" in: dir) contents: "") unwrap
+    self assert: (DuoHome noteOf: "s" in: dir) equals: nil
+
+  testAMissingProgramOfTheSandboxStopsTheStart =>
+    self onWindows ifTrue: [^self]
+    objection := DuoBackend
+      objectionTo: "/"
+      env: #{"PATH" => "/nowhere", "HOME" => "/nowhere"}
+      prefix: #()
+    self assert: (objection includesSubstring: "sandbox needs a program")
+    // With a prefix it may be in a container, where nobody can look from here.
+    self assert: (DuoBackend objectionTo: "/" env: #{} prefix: #("podman")) equals: nil
+
+  // --- when it is started and then not used ---
+  testAnotherOrAnOlderProgramStopsTheStart =>
+    self onWindows ifTrue: [^self]
+    #(#("gitlab-duo", "10.10.9"), #("gitlab-duo", "new"), #("another", "10.11.0")) do: [:agent |
+      #(name, version) := agent
+      answers := #{"initialize" => (FakeDuo agent: name version: version)}
+      backend := self start: "agent" script: #{#answers => answers} with: #{}
+      self refused: backend in: "agent" kind: "unsafe_configuration"
+      self assert: (FakeDuo methodsIn: (self dirFor: "agent")) equals: #("initialize")
+    ]
+    self assert: (DuoBackend isRecent: "10.11.0")
+    self assert: (DuoBackend isRecent: "11.0.0")
+    self deny: (DuoBackend isRecent: "9.16.0")
+
+  testAPlanModeThatIsNotConfirmedStopsTheStart =>
+    self onWindows ifTrue: [^self]
+    build := #{"result" => #{"configOptions" => #(#{"id" => "mode", "currentValue" => "build"})}}
+    #(build, #{"result" => #{}}) do: [:answer |
+      answers := #{"session/set_config_option" => answer}
+      backend := self start: "mode" script: #{#answers => answers} with: #{}
+      self refused: backend in: "mode" kind: "unsafe_configuration"
+    ]
+    answers := #{"session/set_config_option" => (FakeDuo error: -32602 message: "Unknown mode")}
+    backend := self start: "mode" script: #{#answers => answers} with: #{}
+    self refused: backend in: "mode" kind: "startup_failed"
+
+  testAMissingSignInIsNamed =>
+    self onWindows ifTrue: [^self]
+    answers := #{"session/new" => (FakeDuo error: -32000 message: "Authentication required")}
+    backend := self start: "signin" script: #{#answers => answers} with: #{}
+    error := self refused: backend in: "signin" kind: "startup_failed"
+    self assert: (error displayString includesSubstring: "not signed in")
+
+  testAnUnansweredRequestStopsTheStart =>
+    self onWindows ifTrue: [^self]
+    more := #{"readTimeoutMs" => 2000}
+    backend := self start: "silent" script: #{#answers => #{"session/new" => nil}} with: more
+    error := self refused: backend in: "silent" kind: "startup_failed"
+    self assert: (error displayString includesSubstring: "response_timeout")
+
+  testAnAnswerWithoutASessionStopsTheStart =>
+    self onWindows ifTrue: [^self]
+    answers := #{"session/new" => #{"result" => #{}}}
+    backend := self start: "nameless" script: #{#answers => answers} with: #{}
+    self refused: backend in: "nameless" kind: "startup_failed"
+
+  testASecondStartIsRefusedAndTheFirstGoesOn =>
+    self onWindows ifTrue: [^self]
+    backend := self start: "twice" script: #{} with: #{}
+    self assertOk: backend startSession
+    self assert: backend startSession error kind equals: "unsupported"
+    self assertOk: (self turnOf: backend)
+    backend stop
+    self assert: (self configsIn: "twice") equals: #()
+
+  // --- questions ---
+  testEveryQuestionIsRefused =>
+    self onWindows ifTrue: [^self]
+    ask := FakeDuo question: "git push" options: FakeDuo options
+    only := FakeDuo question: "git push" options: #(FakeDuo options first)
+    file := #{
+      "jsonrpc" => "2.0",
+      "id" => 7,
+      "method" => "fs/write_text_file",
+      "params" => #{"path" => "/x"}
+    }
+    events := Ets new: #duo_backend_test type: #orderedSet
+    turns := #(FakeDuo turn: #(ask, only, file))
+    backend := self start: "ask" script: #{#turns => turns} with: #{} events: events
+    self assertOk: backend startSession
+    self assertOk: (self turnOf: backend)
+    backend stop
+    answers := (FakeDuo receivedIn: (self dirFor: "ask")) reject: [:m | m includesKey: "method"]
+    self
+      assert: ((answers at: 1) at: "result")
+      equals: #{"outcome" => #{"outcome" => "selected", "optionId" => "reject"}}
+    self
+      assert: ((answers at: 2) at: "result")
+      equals: #{"outcome" => #{"outcome" => "cancelled"}}
+    self
+      assert: (((answers at: 3) at: "error") at: "code")
+      equals: -32601
+    raws := events values collect: [:event :: Dictionary | event at: "raw"]
+    denied := raws select: [:raw :: Dictionary | (raw at: "method") =:= "permission_denied"]
+    self assert: denied size equals: 3
+    first :: Dictionary := denied first
+    self assert: (first at: "tool_name") equals: "Run command"
+    self assert: (first at: "tool_input") equals: #{"command" => "git push"}
+
+  // --- what is handed over ---
+  testTheWholeLastMessageIsHandedOver =>
+    self onWindows ifTrue: [^self]
+    turns := #(
+      FakeDuo turn: #(
+        FakeDuo says: "I'll look." in: "m1",
+        FakeDuo toolCall: "Read file",
+        FakeDuo notice: "Warning: the context is nearly full",
+        FakeDuo says: "It is " in: "m2",
+        FakeDuo notice: "Warning: again",
+        FakeDuo says: "fine." in: "m2"
+      )
+    )
+    backend := self start: "text" script: #{#turns => turns} with: #{}
+    self assertOk: backend startSession
+    self assertOk: (self turnOf: backend)
+    result := backend sessionResult
+    text := result text
+    backend stop
+    self assert: text equals: "It is fine."
+    self assert: result sessionId equals: "4711"
+
+  testTextBeforeAToolCallIsNoLastMessage =>
+    self onWindows ifTrue: [^self]
+    turns := #(FakeDuo turn: #(FakeDuo says: "I'll look." in: "m1", FakeDuo toolCall: "Read file"))
+    backend := self start: "notext" script: #{#turns => turns} with: #{}
+    self assertOk: backend startSession
+    self assertOk: (self turnOf: backend)
+    text := backend sessionResult text
+    backend stop
+    self assert: text equals: nil
+
+  testUsageIsMissingAndNotZero =>
+    self onWindows ifTrue: [^self]
+    usage := FakeDuo update: #{"sessionUpdate" => "usage_update", "used" => 1200, "size" => 200000}
+    events := Ets new: #duo_backend_test type: #orderedSet
+    script := #{#turns => #(FakeDuo turn: #(usage))}
+    backend := self start: "usage" script: script with: #{} events: events
+    self assertOk: backend startSession
+    self assertOk: (self turnOf: backend)
+    result := backend sessionResult
+    backend stop
+    self assert: result usage equals: #{}
+    self assert: result usageScope equals: #unknown
+    self assert: DuoBackend usageScope equals: #unknown
+    self assert: result sessionUsage equals: nil
+    self assert: (events values allSatisfy: [:event :: Dictionary | (event at: "usage") isNil])
+
+  testAPromptIsNeverACommandOfDuo =>
+    self onWindows ifTrue: [^self]
+    backend := self start: "slash" script: #{} with: #{"systemPrompt" => "/init Be brief."}
+    self assertOk: backend startSession
+    self assertOk: (self turnOf: backend prompt: "/feedback publish this")
+    self assertOk: (self turnOf: backend prompt: "/feedback again")
+    backend stop
+    prompts := (FakeDuo receivedIn: (self dirFor: "slash"))
+      select: [:m | (m at: "method") =:= "session/prompt"]
+    texts := prompts collect: [:m | (((m at: "params") at: "prompt") first) at: "text"]
+    self assert: texts size equals: 2
+    texts do: [:text :: String |
+      self deny: ((text splitOn: "\n") first includesSubstring: "/")
+      self assert: (text includesSubstring: "/feedback")
+    ]
+    // The worker's instructions go with the first prompt only.
+    self assert: (texts first includesSubstring: "Be brief.")
+    self deny: (texts last includesSubstring: "Be brief.")
+
+  // --- how a turn ends ---
+  testTurnsThatDoNotEndNormallyEndTheSession =>
+    self onWindows ifTrue: [^self]
+    failed := FakeDuo error: -32603 message: "The Duo session failed."
+    #(
+      #(#{"answer" => failed}, "turn_failed"),
+      #(FakeDuo turn: #() reason: "cancelled", "turn_cancelled"),
+      #(FakeDuo turn: #() reason: "refusal", "turn_failed"),
+      #(FakeDuo turn: #() reason: "something new", "turn_failed")
+    )
+      do: [:each |
+        #(turn, kind) := each
+        script := #{#turns => #(FakeDuo turn: #(), turn)}
+        backend := self start: "bad" script: script with: #{}
+        self assertOk: backend startSession
+        self assertOk: (self turnOf: backend)
+        ended := self turnOf: backend
+        self assert: ended error kind equals: kind
+        self assert: backend sessionResult text equals: nil
+        again := backend startTurn: "4711" prompt: "Go on." title: "T"
+        self assert: again error kind equals: "resume_unsupported"
+        backend stop
+        self assertCannotResume: "bad"
+      ]
+
+  testAnExitDuringATurnIsReported =>
+    self onWindows ifTrue: [^self]
+    backend := self start: "exit" script: #{#turns => #(#{"exit" => 3})} with: #{}
+    self assertOk: backend startSession
+    ended := self turnOf: backend
+    self assert: ended error kind equals: "port_exit"
+    self assert: (ended error displayString includesSubstring: "exit code 3")
+    self assert: (self configsIn: "exit") equals: #()
+    backend stop
+    self assertCannotResume: "exit"
+
+  testATurnOutOfTimeIsCancelledAndDuoIsStopped =>
+    self onWindows ifTrue: [^self]
+    #(true, false) do: [:obeys |
+      script := #{#turns => #(#{"answer" => nil}), #obeysCancel => obeys}
+      limits := #{"turnTimeoutMs" => 300, "cancelTimeoutMs" => 500}
+      backend := self start: "slow" script: script with: limits
+      self assertOk: backend startSession
+      ended := self turnOf: backend
+      self assert: ended error kind equals: "turn_timeout"
+      self assert: (FakeDuo methodsIn: (self dirFor: "slow")) last equals: "session/cancel"
+      // Stopped, so nothing is left to go on with.
+      self assert: (self configsIn: "slow") equals: #()
+      again := backend startTurn: "4711" prompt: "Go on." title: "T"
+      self assert: again error kind equals: "resume_unsupported"
+      backend stop
+      self assertCannotResume: "slow"
+    ]
+
+  // --- resume ---
+
+  /// A new backend can't resume the session of the fake in `name`, and doesn't ask Duo.
+  assertCannotResume: name :: String -> Nil =>
+    dir := self dirFor: name
+    state := (File absolutePath: "{dir}/state") unwrap
+    config := FakeDuo in: (self dirFor: "other") script: #{}
+    more := #{"stateDir" => state, "resumeSessionId" => "4711"}
+    backend := self restart: "other" config: (config merge: more) events: nil
+    self neverStarted: backend in: "other" kind: "resume_unsupported"
+    nil
+
+  testASessionThatEndedNormallyCanBeResumed =>
+    self onWindows ifTrue: [^self]
+    name := "resume"
+    config := FakeDuo in: (self dirFor: name) script: #{}
+    first := self restart: name config: config events: nil
+    self assertOk: first startSession
+    self assertOk: (self turnOf: first)
+    first stop
+    File delete: (self dirFor: name) ++ "/stdin.txt"
+    more := #{"resumeSessionId" => "4711", "systemPrompt" => "Be brief."}
+    second := self restart: name config: (config merge: more) events: nil
+    self assert: second startSession unwrap equals: #{"threadId" => "4711", "confirmed" => true}
+    self assertOk: (self turnOf: second)
+    second stop
+    // In the plan mode again, as Duo could have stored another.
+    self
+      assert: (FakeDuo methodsIn: (self dirFor: name))
+      equals: #("initialize", "session/resume", "session/set_config_option", "session/prompt")
+
+  testASessionLeftInATurnCannotBeResumed =>
+    self onWindows ifTrue: [^self]
+    script := #{#turns => #(FakeDuo turn: #(), #{"answer" => nil})}
+    backend := self start: "left" script: script with: #{}
+    self assertOk: backend startSession
+    self assertOk: (self turnOf: backend)
+    self assertOk: (backend startTurn: "4711" prompt: "Look." title: "T")
+    // As if the node had crashed: nothing gets to tidy up.
+    backend kill
+    self assertCannotResume: "left"
+
+  testOfTwoThatHaveASessionOneGoesOn =>
+    self onWindows ifTrue: [^self]
+    first := self start: "two" script: #{} with: #{}
+    self assertOk: first startSession
+    self assertOk: (self turnOf: first)
+    state := (File absolutePath: (self dirFor: "two") ++ "/state") unwrap
+    more := #{"stateDir" => state, "resumeSessionId" => "4711"}
+    turns := #(FakeDuo turn: #(), #{"answer" => nil})
+    second := self start: "two-b" script: #{#turns => turns} with: more
+    self assertOk: second startSession
+    // The second takes it over. Even once its turn has ended, the first is out.
+    self assertOk: (self turnOf: second)
+    self assert: (self turnOf: first) error kind equals: "resume_unsupported"
+    self assertOk: (second startTurn: "4711" prompt: "Look." title: "T")
+    self assert: (DuoHome noteOf: "4711" in: state) equals: nil
+    second kill
+    first stop
+    self assertCannotResume: "two"
+
+  testASessionThatNeverHadATurnCannotBeResumed =>
+    self onWindows ifTrue: [^self]
+    backend := self start: "fresh" script: #{} with: #{}
+    self assertOk: backend startSession
+    backend stop
+    self assertCannotResume: "fresh"
+
+  testASessionThatGitlabDoesNotKnow =>
+    self onWindows ifTrue: [^self]
+    name := "gone"
+    answers := #{"session/resume" => (FakeDuo error: -32002 message: "Resource not found")}
+    config := FakeDuo in: (self dirFor: name) script: #{#answers => answers}
+    self assertOk: (DuoHome noteEnded: "4711" in: (config at: "stateDir"))
+    more := #{"resumeSessionId" => "4711"}
+    backend := self restart: name config: (config merge: more) events: nil
+    self refused: backend in: name kind: "unknown_session"
+
+  // --- the seam ---
+  testWhatItCannotDo =>
+    backend := DuoBackend start: "." config: #{} onEvent: nil
+    self assert: (DuoBackend conformsTo: #AgentBackend)
+    self assert: (DuoBackend conformsTo: #SessionReporting)
+    self assert: (DuoBackend conformsTo: #Steerable)
+    self deny: backend canSteer
+    self assert: (backend steer: "x") error kind equals: "unsupported"
+    self assert: (backend takeBack: "x") error kind equals: "unsupported"
+    self assert: backend unreadMessages equals: #()
+    self assert: backend askMcpStatus error kind equals: "unsupported"
+    picture := AgentPicture new
+    asked := backend startTurn: "" prompt: "x" pictures: #(picture) title: "T"
+    self assert: asked error kind equals: "unsupported"
+    backend stop
+
+  testTheStateDirectoryIsPrivateAndTidied =>
+    self onWindows ifTrue: [^self]
+    root := (File absolutePath: (self dirFor: "home")) unwrap
+    File deleteAll: root
+    old := "{root}/config-old"
+    (File mkdirAll: old) unwrap
+    (Erlang file) change_time: old with: {{2020, 1, 1}, {0, 0, 0}}
+    other := (DuoHome newConfigIn: root) unwrap
+    self deny: (File isDirectory: old)
+    self assert: (File exists: "{other}/gitlab/duo/settings.json")
+    info := (Erlang file read_file_info: root) unwrap
+    mode :: Integer := Erlang erlang element: 8 with: info
+    self
+      assert: mode % 8r1000
+      equals: 8r700
+    self
+      assert: (DuoHome defaultRoot: #{"HOME" => "/h"})
+      equals: "/h/.local/state/beamtalk-agents/duo"
+    self
+      assert: (DuoHome defaultRoot: #{})
+      equals: nil
