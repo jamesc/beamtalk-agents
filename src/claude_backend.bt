@@ -181,7 +181,7 @@ typed Actor subclass: ClaudeBackend
       #withDenialsRedacted:, #handleControl:, #handlePermissionAsk:requestId:,
       #ask:tool:toolUseId:input:reason:, #startTurn:prompt:pictures:title:, #sendTurn:title:,
       #allowPermission:, #denyPermission:message:, #answer:with:, #steer:, #steer:pictures:,
-      #handleResult:, #endTurn:, #noteLifecycle:, #noteTakenBack:, #handOver:, #messagesReadIn:
+      #handleResult:, #endTurn:, #noteLifecycle:, #noteTakenBack:, #handOver:, #settledIn:
     )
 
   /// Spawns a new ClaudeBackend actor bound to the given workspace directory.
@@ -1631,26 +1631,37 @@ typed Actor subclass: ClaudeBackend
 
   terminate: _reason :: Object -> Nil => self stopProcess
 
-  /// The unread messages that were read after all, by what the CLI has printed and nobody has
-  /// looked at yet. Sent again, they would be there twice.
-  readSinceThen -> List(String) =>
+  /// What became of unread messages by what the CLI has printed and nobody has looked at yet,
+  /// as events. They are unread no more: one that was read would be there twice if it was sent
+  /// again, and one that was taken back is not wanted.
+  settleWhatIsLeft -> List(Dictionary) =>
     until := self nowMs + 500
-    read := #()
+    events := #()
     [
       line := self.proc readLine: 20
       [line notNil and: [self nowMs < until]] whileTrue: [
-        read := read ++ (self messagesReadIn: line)
+        (self settledIn: line) do: [:event |
+          id := event at: "message_id"
+          (self.unread includes: id) ifTrue: [
+            self.unread := self.unread reject: [:each | each =:= id]
+            events := events ++ #(event)
+          ]
+        ]
         line := self.proc readLine: 20
       ]
     ] on: Error do: [:_e | nil]
-    self.unread select: [:id | read includes: id]
+    events
 
-  messagesReadIn: line :: Binary -> List =>
+  settledIn: line :: Binary -> List(Dictionary) =>
     (CliText json: line) match: [
-      Result ok: #{"command_uuid" => id, "state" => "started"} -> #(id);
-      Result ok: #{"command_uuid" => id, "state" => "completed"} -> #(id);
+      Result ok: #{"command_uuid" => id, "state" => "started"} -> #(ClaudeBackend readEvent: id);
+      Result ok: #{"command_uuid" => id, "state" => "completed"} -> #(ClaudeBackend readEvent: id);
+      Result ok: #{"command_uuid" => id, "state" => "cancelled"} ->
+        #(ClaudeBackend takenBackEvent: id);
       Result ok: #{"user_message_uuids" => ids} -> (ids match: [
-        all :: List -> all;
+        all :: List ->
+          (self.unread select: [:id | all includes: id])
+            collect: [:id | ClaudeBackend readEvent: id];
         _ -> #()
       ]
       );
@@ -1659,10 +1670,9 @@ typed Actor subclass: ClaudeBackend
 
   stopProcess -> Nil =>
     Logger debug: "claude process stopping"
-    read := ((self hasField: #proc) and: [self.unread isEmpty not])
-      ifTrue: [self readSinceThen]
+    settled := ((self hasField: #proc) and: [self.unread isEmpty not])
+      ifTrue: [self settleWhatIsLeft]
       ifFalse: [#()]
-    self.unread := self.unread reject: [:id | read includes: id]
     self dropQuestions
     self.turnRuns := false
     self.heldOutcome := nil
@@ -1675,6 +1685,6 @@ typed Actor subclass: ClaudeBackend
     ]
     self removeMcpConfig
     // Last, so that whatever `onEvent` does, the CLI has ended.
-    [read do: [:id | self emitEvent: (ClaudeBackend readEvent: id)]]
+    [settled do: [:event | self emitEvent: event]]
       on: Exception
       do: [:_e | Logger warn: "onEvent failed while claude was stopped"]

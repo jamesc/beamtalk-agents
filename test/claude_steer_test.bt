@@ -258,6 +258,21 @@ TestCase subclass: ClaudeSteerTest
         self assert: (self steeringEventsIn: seen) equals: #(ClaudeBackend readEvent: read)
       ]
 
+  testAMessageTakenBackJustBeforeAStopIsNotUnread =>
+    self
+      turn: #(self init)
+      steered: #(#(self queued: 1))
+      takenBack: #(self lifecycle: "%1%" state: "cancelled")
+      do: [:backend :seen :dir |
+        self pump: backend until: [backend canSteer]
+        id := (backend steer: "One") unwrap
+        self assert: (backend takeBack: id) isOk
+        self wait: [(self sentIn: dir of: "control_request") size =:= 2]
+        backend stopProcess
+        self assert: backend unreadMessages equals: #()
+        self assert: (self steeringEventsIn: seen) equals: #(ClaudeBackend takenBackEvent: id)
+      ]
+
   testStoppingEndsTheCliWhateverOnEventDoes =>
     dir := (File absolutePath: "target/bt-test-tmp/steer-{Uuid v4}") unwrap
     command := FakeClaude

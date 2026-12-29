@@ -47,6 +47,10 @@ def run_these(*commands):
     return f"Run exactly this command with Bash, in the foreground: {listed} Then answer: finished."
 
 
+# Windows has no SIGHUP.
+ENDINGS = [getattr(signal, name) for name in ("SIGHUP", "SIGTERM") if hasattr(signal, name)]
+
+
 class Session:
     """One `claude`, and what it printed."""
 
@@ -281,7 +285,7 @@ def main():
     if not agreed:
         sys.exit("Nothing was started.")
     # A closed terminal ends it as Ctrl+C does.
-    for each in (signal.SIGHUP, signal.SIGTERM):
+    for each in ENDINGS:
         signal.signal(each, signal.default_int_handler)
     sessions = []
     stopped = False
@@ -294,7 +298,7 @@ def main():
                 thread.join()
         except KeyboardInterrupt:
             stopped = Session.stopping = True
-            for each in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+            for each in (signal.SIGINT, *ENDINGS):
                 signal.signal(each, signal.SIG_IGN)
             time.sleep(0.2)  # One that was just being started is in the list by then.
             for session in list(Session.all):
