@@ -341,6 +341,10 @@ def main(check_class=Check):
     except KeyboardInterrupt:
         print("\nStopped by you.")
     finally:
+        # A second Ctrl-C must not keep it from tidying up.
+        for each in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(each, signal.SIG_IGN)
+        print("Tidying up ...", flush=True)
         for each in check.started:
             each.stop()
         shutil.rmtree(directory, ignore_errors=True)

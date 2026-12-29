@@ -592,7 +592,7 @@ A prompt that begins with `/` isn't taken for one of Duo's commands.
 session whose last turn ended normally can go on or be resumed. For any other the error is
 of kind `resume_unsupported`: start a new session, and put what was said before in its
 prompt. This is noted in `"stateDir"`, so it also holds after a crash of this node. Of two that resume
-the same session, one can go on. After 30 days a session can no longer be resumed.
+the same session, one can go on. After 30 days without a turn it can't go on.
 
 **Tokens.** Duo doesn't say how many it used. `usage` is empty, and not 0, so a limit on
 tokens can't hold it. The time for a turn can.

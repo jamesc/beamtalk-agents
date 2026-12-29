@@ -55,17 +55,25 @@ internal typed Object subclass: DuoHome
 
   /// What the note says that the last turn of the session ended as it should, or nil.
   class noteOf: sessionId :: String in: root :: String -> String | Nil =>
-    (File readAll: (self markFor: sessionId in: root)) ifOk: [:note | note] ifError: [:_ | nil]
+    (File readAll: (self markFor: sessionId in: root))
+      ifOk: [:note | note =:= "" ifTrue: [nil] ifFalse: [note]]
+      ifError: [:_ | nil]
 
   /// Notes that the last turn of the session ended as it should, and answers the note,
   /// which is another one each time.
   class noteEnded: sessionId :: String in: root :: String -> Result(String, Exception) =>
-    Result tryDo: [
+    mark := self markFor: sessionId in: root
+    // Written under another name first, so that there is a whole note or none.
+    draft := "{mark}.{Uuid v4 asString}"
+    noted := Result tryDo: [
       self prepare: "{root}/ended"
       note := Uuid v4 asString
-      (File writeAll: (self markFor: sessionId in: root) contents: note) unwrap
+      (File writeAll: draft contents: note) unwrap
+      (File rename: draft to: mark) unwrap
       note
     ]
+    noted isError ifTrue: [File delete: draft]
+    noted
 
   /// Takes `note` back, so that nobody else can go on with the session. False if it isn't
   /// there any more: another process has the session then, or had it in the meantime.

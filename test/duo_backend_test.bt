@@ -157,6 +157,7 @@ TestCase subclass: DuoBackendTest
       #{"reasoning" => "high"},
       #{"allowedTools" => #("Bash")},
       #{"turnTimeoutMs" => 0},
+      #{"command" => " "},
       #{"command" => "duo --enable-project-hooks"},
       #{"command" => "duo --gitlab-auth-token PLANTED"},
       #{"command" => "glab duo cli --yes --dangerously-skip-permissions"}
@@ -214,18 +215,46 @@ TestCase subclass: DuoBackendTest
 
   testTheRealPathOfADirectory =>
     self onWindows ifTrue: [^self]
-    dir := RealPath of: "target/bt-test-tmp/real"
+    dir := (RealPath of: "target/bt-test-tmp/real") unwrap
     File deleteAll: dir
     (File mkdirAll: "{dir}/a/b") unwrap
     (File makeSymlink: "{dir}/one" to: "a/b") unwrap
     (File makeSymlink: "{dir}/two" to: "{dir}/one") unwrap
     (File makeSymlink: "{dir}/round" to: "round") unwrap
-    self assert: (RealPath of: "{dir}/one") equals: "{dir}/a/b"
-    self assert: (RealPath of: "{dir}/two/./c") equals: "{dir}/a/b/c"
+    self assert: (RealPath of: "{dir}/one") unwrap equals: "{dir}/a/b"
+    self assert: (RealPath of: "{dir}/two/./c") unwrap equals: "{dir}/a/b/c"
     // Above the target, not above the link.
-    self assert: (RealPath of: "{dir}/two/..") equals: "{dir}/a"
-    self assert: (RealPath of: "{dir}/round") equals: "{dir}/round"
-    self assert: (RealPath of: "/..") equals: "/"
+    self assert: (RealPath of: "{dir}/two/..") unwrap equals: "{dir}/a"
+    self assert: (RealPath of: "/..") unwrap equals: "/"
+    self assert: (RealPath of: "{dir}/round") isError
+    backend := DuoBackend
+      start: "{dir}/round"
+      config: (FakeDuo in: "{dir}/fake" script: #{})
+      onEvent: nil
+    self assert: backend startSession error kind equals: "unsafe_configuration"
+    backend stop
+
+  testAGitLinkToNothingIsNoRepository =>
+    self onWindows ifTrue: [^self]
+    dir := (RealPath of: (self dirFor: "nogit")) unwrap
+    File deleteAll: dir
+    (File mkdirAll: "{dir}/repo/.git") unwrap
+    (File mkdirAll: "{dir}/repo/sub") unwrap
+    (File mkdirAll: "{dir}/repo/.gitlab/duo") unwrap
+    (File makeSymlink: "{dir}/repo/sub/.git" to: "nowhere") unwrap
+    (File writeAll: "{dir}/repo/.gitlab/duo/mcp.json" contents: "\{}") unwrap
+    self deny: (DuoBackend projectServersIn: "{dir}/repo/sub") isNil
+
+  testAnEmptyNoteIsNone =>
+    dir := self dirFor: "note"
+    File deleteAll: dir
+    note := (DuoHome noteEnded: "s" in: dir) unwrap
+    self assert: (DuoHome noteOf: "s" in: dir) equals: note
+    self deny: (DuoHome claim: "s" note: "another" in: dir)
+    self assert: (DuoHome claim: "s" note: note in: dir)
+    self deny: (DuoHome claim: "s" note: note in: dir)
+    (File writeAll: (DuoHome markFor: "s" in: dir) contents: "") unwrap
+    self assert: (DuoHome noteOf: "s" in: dir) equals: nil
 
   testAMissingProgramOfTheSandboxStopsTheStart =>
     self onWindows ifTrue: [^self]

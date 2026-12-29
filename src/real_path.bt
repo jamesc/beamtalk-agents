@@ -5,11 +5,12 @@
 /// is started in a directory sees this one, whatever the directory was called.
 internal typed Object subclass: RealPath
 
-  /// The real path of `path`. A part that doesn't exist is kept as it is. After 40 links
-  /// (the system gives up as well) and on Windows it is only the absolute path.
-  class of: path :: String -> String =>
+  /// The real path of `path`. A part that doesn't exist is kept as it is. An error if a
+  /// link can't be read, or after 40 links, where the system gives up as well. On Windows
+  /// it is only the absolute path.
+  class of: path :: String -> Result(String, String) =>
     absolute := (File absolutePath: path) valueOr: path
-    System osFamily =:= "win32" ifTrue: [^absolute]
+    System osFamily =:= "win32" ifTrue: [^Result ok: absolute]
     parts := absolute splitOn: "/"
     here := ""
     links := 0
@@ -22,17 +23,27 @@ internal typed Object subclass: RealPath
           ifFalse: [
             target := (File readLink: "{here}/{part}") valueOr: ""
             target =:= ""
-              ifTrue: [here := "{here}/{part}"]
+              ifTrue: [
+                here := "{here}/{part}"
+                (self isUnknown: here) ifTrue: [^Result error: "a link in it can't be read"]
+              ]
               ifFalse: [
                 links := links + 1
-                links > 40 ifTrue: [^absolute]
+                links > 40 ifTrue: [^Result error: "it has too many links"]
                 (target startsWith: "/") ifTrue: [here := ""]
                 parts := (target splitOn: "/") ++ parts
               ]
           ]
       ]
     ]
-    here =:= "" ifTrue: ["/"] ifFalse: [here]
+    Result ok: (here =:= "" ifTrue: ["/"] ifFalse: [here])
+
+  /// Can't it be told what is at `path`, of which `readLink:` gave no target? It is known if
+  /// there is nothing, or something that isn't a link.
+  class isUnknown: path :: String -> Boolean =>
+    (File entryType: path)
+      ifOk: [:type | type =:= #symlink]
+      ifError: [:e | e kind =/= #file_not_found]
 
   /// The directory above `path`, in which "" is the root.
   class above: path :: String -> String =>

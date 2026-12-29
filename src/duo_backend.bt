@@ -114,7 +114,7 @@ typed Actor subclass: DuoBackend
       config: config :: Dictionary
       onEvent: callback :: Block(Dictionary, Object) | Nil -> DuoBackend =>
     self spawnWith: (self settingsFrom: config
-      |> at: #workspacePath put: (RealPath of: workspacePath)
+      |> at: #workspacePath put: ((File absolutePath: workspacePath) valueOr: workspacePath)
       |> at: #onEvent put: callback
     )
 
@@ -163,7 +163,9 @@ typed Actor subclass: DuoBackend
 
   /// Is `command` a program without arguments, or glab with those that start Duo?
   class isCommand: command :: String -> Boolean =>
-    #(#(), #("duo", "cli", "--yes")) includes: (self splitCommand: command) rest
+    words := self splitCommand: command
+    words isEmpty ifTrue: [^false]
+    #(#(), #("duo", "cli", "--yes")) includes: words rest
 
   class splitCommand: command :: String -> List(String) =>
     (File exists: command)
@@ -201,8 +203,8 @@ typed Actor subclass: DuoBackend
   class directoriesOfProject: dir :: String -> List(String) =>
     here := dir
     all := #(dir)
-    // `File exists:` is about files only, and `.git` is one in a worktree.
-    [(File entryType: "{here}/.git") isError] whileTrue: [
+    // It is a file in a worktree. A link to nothing is none, for Duo too.
+    [(File isDirectory: "{here}/.git") or: [File exists: "{here}/.git"]] whileFalse: [
       parent := File parentDirectory: here
       parent =:= here ifTrue: [^#(dir)]
       here := parent
@@ -321,6 +323,14 @@ typed Actor subclass: DuoBackend
         )
       ]
     ]
+    // Duo looks for the project's files from there, whatever links led to it.
+    place := RealPath of: self.workspacePath
+    place isError ifTrue: [
+      ^Result error: (DuoError
+        unsafeConfiguration: "where the project really is can't be told: {place error}"
+      )
+    ]
+    self.workspacePath := place unwrap
     objection := DuoBackend objectionTo: self.workspacePath env: env prefix: self.commandPrefix
     objection isNil ifFalse: [^Result error: (DuoError unsafeConfiguration: objection)]
     root := self.stateDir ifNil: [(DuoHome defaultRoot: env) ifNil: [""]]
