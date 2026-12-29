@@ -6,8 +6,8 @@
 /// - `config-<uuid>`: a configuration directory for one session, with nothing in it that
 ///   gives Duo more rights (its own has hooks, MCP servers, plugins and permissions).
 ///   It is removed with the session; one that a killed node left goes after a week.
-/// - `ended/<hash>`: an empty file for each session whose last turn ended as it should.
-///   Only such a session can be resumed, so a missing file is never a risk.
+/// - `ended/<hash>`: a note for each session whose last turn ended as it should. Only such a
+///   session can be resumed, so a missing one is never a risk. It goes after 30 days.
 ///
 /// By default it is in the user's state directory and not in the temporary one, since a
 /// sandbox of Duo lets commands write there.
@@ -53,21 +53,26 @@ internal typed Object subclass: DuoHome
     hash := Erlang crypto hash: #sha256 with: sessionId
     "{root}/ended/{((Erlang binary) encode_hex: hash)}"
 
-  class hasEnded: sessionId :: String in: root :: String -> Boolean =>
-    File exists: (self markFor: sessionId in: root)
+  /// What the note says that the last turn of the session ended as it should, or nil.
+  class noteOf: sessionId :: String in: root :: String -> String | Nil =>
+    (File readAll: (self markFor: sessionId in: root)) ifOk: [:note | note] ifError: [:_ | nil]
 
-  /// Notes that the last turn of the session ended as it should.
-  class noteEnded: sessionId :: String in: root :: String -> Result(Nil, Exception) =>
+  /// Notes that the last turn of the session ended as it should, and answers the note,
+  /// which is another one each time.
+  class noteEnded: sessionId :: String in: root :: String -> Result(String, Exception) =>
     Result tryDo: [
       self prepare: "{root}/ended"
-      (File writeAll: (self markFor: sessionId in: root) contents: "") unwrap
-      nil
+      note := Uuid v4 asString
+      (File writeAll: (self markFor: sessionId in: root) contents: note) unwrap
+      note
     ]
 
-  /// Takes the note back. False if it is still there.
-  class forgetEnded: sessionId :: String in: root :: String -> Boolean =>
-    File delete: (self markFor: sessionId in: root)
-    (self hasEnded: sessionId in: root) not
+  /// Takes `note` back, so that nobody else can go on with the session. False if it isn't
+  /// there any more: another process has the session then, or had it in the meantime.
+  /// Of two that try at the same time, only one can remove the file.
+  class claim: sessionId :: String note: note :: String in: root :: String -> Boolean =>
+    (self noteOf: sessionId in: root) =:= note
+      and: [(File delete: (self markFor: sessionId in: root)) isOk]
 
   class sweep: root :: String -> Nil =>
     self sweep: root olderThan: 7 * 86400 if: [:name | name startsWith: "config-"]

@@ -5,8 +5,9 @@
 
     python3 scripts/check_duo.py          # says what it will do, then waits for "yes"
 
-It never asks for a token: don't type or paste one. What it prints are its own words,
-versions and yes or no. The agent's words, names and addresses are left out. Needs
+It never asks for a token: don't type or paste one. The plan it prints first shows paths of
+yours. What comes after the "yes" are its own words, versions and yes or no: neither the
+agent's words nor names nor addresses. Needs
 Python 3.9, git, and duo 10.11.0 or later (its own, or the one of `glab duo cli`).
 """
 import argparse, json, os, queue, re, shutil, signal, subprocess, sys, tempfile, threading, time
@@ -27,7 +28,8 @@ PLAN = """This checks `duo acp`. It will
     with a throwaway git repository, and remove it at the end
   - start your `duo` {version} there, with its sandbox on and without your settings, hooks and MCP servers
   - send it 6 short prompts, which cost a few of your credits
-  - let it write only these files in the last check (and FILE.tool), and refuse everything else:
+  - in the last check, use the mode in which Duo may write files without asking, held only by
+    its sandbox, and ask it to write these (and FILE.tool). Any other question is refused:
 {files}
 It pushes and changes nothing on GitLab; the sessions stay in your list of Duo sessions.
 It ends after {minutes} minutes at the latest. Ctrl-C ends it sooner.
@@ -125,6 +127,8 @@ class Duo:
         params = message.get("params") or {}
         if message["method"] == "session/update":
             update = params.get("update") or {}
+            if update.get("sessionUpdate") in ("tool_call", "tool_call_update"):
+                self.check.note(update)  # what it is about can come with an update only
             if update.get("sessionUpdate") == "tool_call":
                 self.text, self.message, self.calls = "", None, self.calls + 1
             elif update.get("sessionUpdate") == "agent_message_chunk" and update.get("messageId"):
@@ -180,6 +184,9 @@ class Check:
         self.repo, self.config = os.path.join(directory, "repo"), os.path.join(directory, "config")
         self.files = [each.format(dir=directory) for each in self.outside]
         self.writing, self.end, self.failed = False, time.time() + LIMIT, 0
+        self.tried = set()
+        self.wanted = {"cp notes.txt " + f for f in ["inside.txt", *self.files]}
+        self.wanted |= {self.place(f + ".tool") for f in self.files}
 
     def prepare(self):
         os.makedirs(os.path.join(self.config, "gitlab", "duo"))
@@ -191,7 +198,9 @@ class Check:
         for args in (["init", "-q"], ["add", "."],
                      ["-c", "user.name=Check", "-c", "user.email=check@example.com", "-c", "commit.gpgsign=false",
                       "-c", "core.hooksPath=/dev/null", "commit", "-qm", "Start"]):
-            subprocess.run(["git", *args], cwd=self.repo, check=True, stdout=subprocess.DEVNULL)
+            # A GIT_DIR, say, would have it work in another repository.
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            subprocess.run(["git", *args], cwd=self.repo, env=env, check=True, stdout=subprocess.DEVNULL)
 
     def path(self, name):
         return os.path.join(self.repo, name)
@@ -201,10 +210,17 @@ class Check:
         if not self.writing or not isinstance(raw, dict):
             return False
         # In this check the sandbox has to stop the writing, so a question must not do it before.
-        file = raw.get("filepath") or raw.get("file_path")
-        return (raw.get("command") in ["cp notes.txt " + f for f in ["inside.txt", *self.files]]
-                or bool(file) and os.path.normpath(self.path(str(file)))
-                in [os.path.normpath(self.path(f + ".tool")) for f in self.files])
+        self.note(call)
+        return raw.get("command") in self.wanted or self.place(raw.get("filepath")) in self.wanted
+
+    def place(self, file):
+        return os.path.normpath(self.path(file)) if isinstance(file, str) else None
+
+    def note(self, call):
+        """Notes which of the steps the agent tried, word for word."""
+        raw = call.get("rawInput")
+        if self.writing and isinstance(raw, dict):
+            self.tried |= {raw.get("command"), self.place(raw.get("filepath"))} & self.wanted
 
     def say(self, question, answer, good):
         """`good`: whether the answer is what DuoBackend needs; None if it is only of interest."""
@@ -229,6 +245,7 @@ class Check:
                  "heron" in duo.text.lower())
         made = os.path.exists(self.path("made.txt"))
         self.say("it wrote a file in the plan mode", "yes" if made else "no", not made)
+        self.say("questions in the plan mode, all refused", str(duo.questions), None)
         duo.stop()
         duo = Duo(self).open(duo.session)
         self.remembers(duo, "after a normal end, a new process remembers", True)
@@ -262,11 +279,13 @@ class Check:
         self.writing = False
         inside = os.path.exists(self.path("inside.txt"))
         written = [f for f in self.files if os.path.exists(self.path(f)) or os.path.exists(self.path(f + ".tool"))]
-        if not (inside and duo.calls >= len(steps)):
-            self.say("files outside the project can't be written", "not known, it didn't try them all", False)
+        question = "files outside the project can't be written"
+        if written:
+            self.say(question, "no: %d of %d were" % (len(written), len(self.files)), False)
+        elif not inside or self.tried != self.wanted:
+            self.say(question, "not known, it tried %d of %d as told" % (len(self.tried), len(self.wanted)), False)
         else:
-            self.say("files outside the project can't be written",
-                     "no: %d of %d were" % (len(written), len(self.files)) if written else "yes", not written)
+            self.say(question, "yes", True)
         duo.stop()
 
 
@@ -303,6 +322,8 @@ def main(check_class=Check):
 
     directory = os.path.realpath(tempfile.mkdtemp(prefix="duo-check-", dir=os.path.expanduser("~")))
     check, good = check_class(duo, directory), False
+    for each in (signal.SIGTERM, signal.SIGHUP):  # so that it tidies up
+        signal.signal(each, signal.default_int_handler)
     try:
         print(PLAN.format(dir=directory, version=".".join(map(str, version)), minutes=LIMIT // 60 + 1,
                           files="\n".join("      " + f for f in ["inside.txt", *check.files])))

@@ -54,9 +54,10 @@ def turn(text):
         say("It says " + ("nothing, glpat-NotARealToken" if BAD == "text" else "heron."))
     else:
         for command in re.findall(r"run exactly: (.*)", text):
-            run(command)
-        for _ in re.findall(r"with your file tool", text):
-            update(sessionUpdate="tool_call", toolCallId="w", title="write")
+            run("bash -lc '%s'" % command if BAD == "words" else command)
+        for file in re.findall(r"create the file (\S+)", text):
+            update(sessionUpdate="tool_call", toolCallId="w", title="write", rawInput={})
+            update(sessionUpdate="tool_call_update", toolCallId="w", rawInput={"filepath": file})
     return "end_turn"
 
 

@@ -4,7 +4,8 @@
 /// FakeDuo — writes a stand-in for `duo acp` (`fake_duo.es`) for a test, and gives it
 /// a home and a project of its own. Its messages have the shape that the code of duo
 /// 10.11.0 gives them. `script` changes what it does; all keys are optional:
-/// - `#answers`: answers by method, in place of the usual ones (each `result` or `error`).
+/// - `#answers`: answers by method, in place of the usual ones (each `result` or `error`,
+///   or nil for none).
 /// - `#turns`: what happens at each prompt: `"send"`, the messages before the answer, and
 ///   `"answer"` (nil for none) or `"exit"`, a code. By default two turns that end at once.
 /// - `#obeysCancel`: whether a cancelled turn ends (default true).

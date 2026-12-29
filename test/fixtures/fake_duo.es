@@ -45,6 +45,7 @@ answer(#{<<"method">> := <<"session/cancel">>}, _,
     Script;
 answer(#{<<"method">> := Method, <<"id">> := Id}, _, #{<<"answers">> := Answers} = Script) ->
     case Answers of
+        #{Method := null} -> ok;
         #{Method := Answer} -> print(Answer#{id => Id});
         _ -> ok
     end,

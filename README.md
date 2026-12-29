@@ -543,41 +543,56 @@ backend := DuoBackend start: "/work/project" config: #{"command" => "glab duo cl
 
 | Key | Value |
 |---|---|
-| `"command"` | `"duo"` (default), or `"glab duo cli --yes"`. Split at spaces; no shell reads it |
+| `"command"` | `"duo"` (default), another path to it, or `"glab duo cli --yes"`. Other arguments are refused |
 | `"permission"` | only `"read"`, which is the default |
 | `"turnTimeoutMs"` | the time for a turn, 1800000 (30 minutes) by default |
 | `"cancelTimeoutMs"` | how long a turn that is out of time has to end, 10000 by default |
 | `"stateDir"` | where its files are: `~/.local/state/beamtalk-agents/duo` by default. Keep it out of the project and of the temporary directory |
 
-**What holds it to reading.** Duo runs in its plan mode, in which it has no tool that writes or
-runs a command, and with its sandbox on. So files outside the project can't be written, nor those in it.
-Every question it asks is refused, with an event `permission_denied`. It gets no MCP servers and
-no web search.
+**What holds it to reading.**
 
-`startSession` fails with the kind `unsafe_configuration`, and nothing goes to the model, if
+- **Duo's plan mode.** GitLab gives it no tool then that writes files. A GitLab before 19.2 still
+  offers one that runs git, `push` included, but Duo asks before it uses that.
+- **Every question is refused**, with an event `permission_denied`. What an administrator's
+  settings allow without a question isn't asked, though.
+- **Duo's sandbox** is on. By itself it would still let a command write in the project and in the
+  temporary directory.
+- It gets no MCP servers and no web search.
+
+Duo confirms the plan mode only for its own process. GitLab hears of it with the first prompt, and
+this package can't see which version of GitLab that is.
+
+`startSession` fails with the kind `unsafe_configuration`, before anything goes to the model, if
 
 - Duo is older, or doesn't confirm the plan mode;
-- the sandbox can't start: Windows has none, and Linux needs `bwrap` and `socat`;
+- the sandbox isn't there: Windows has none, and Linux needs `bwrap` and `socat`. If they are
+  there but don't work, Duo itself refuses to use its tools;
 - `~/.gitlab/duo/trusted_commands.json` exists, which lets programs out of the sandbox;
 - the project, or a directory above it in its repository, has `.gitlab/duo/mcp.json`.
 
+The last two are looked at again before each turn. A file that comes while a turn begins can
+still be missed, so don't change branches under a running session.
+
 With a [`commandPrefix`](#words-before-the-command) the last three look at this machine, and not
-into a container, where only Duo itself can refuse. There, see to them yourself.
+into a container, where only Duo itself can refuse. There, see to them yourself. The words of the prefix aren't checked, so they could also give
+Duo options or variables that are refused here.
 
 **The sign-in** is the one that is stored on the machine, by `glab auth login` or by `duo`. No
 token is taken: only the variables in `DuoEnvironment allowed` reach Duo, and an `"env"`
-with any other fails with `invalid_environment`. What the sign-in may do on GitLab, Duo may
+with any other fails with `invalid_environment`. `HOME` is needed. What the sign-in may do on GitLab, Duo may
 do as well, so the rights above are what keeps it from pushing.
 
 **Its settings.** Your own settings, hooks, plugins and MCP servers are left out, by an
-`XDG_CONFIG_HOME` of its own for each session. Still read are `AGENTS.md`, rules and skills, those
+`XDG_CONFIG_HOME` of its own for each session. If glab's sign-in is in an `XDG_CONFIG_HOME` of
+yours, name its folder with `GLAB_CONFIG_DIR`. Still read are `AGENTS.md`, rules and skills, those
 of the project and those in your home directory, and an administrator's settings.
 A prompt that begins with `/` isn't taken for one of Duo's commands.
 
 **How a turn ends.** Out of time, it is cancelled, then Duo is stopped (`turn_timeout`). Only a
 session whose last turn ended normally can go on or be resumed. For any other the error is
 of kind `resume_unsupported`: start a new session, and put what was said before in its
-prompt. This is noted in `"stateDir"`, so it also holds after a crash of this node.
+prompt. This is noted in `"stateDir"`, so it also holds after a crash of this node. Of two that resume
+the same session, one can go on. After 30 days a session can no longer be resumed.
 
 **Tokens.** Duo doesn't say how many it used. `usage` is empty, and not 0, so a limit on
 tokens can't hold it. The time for a turn can.

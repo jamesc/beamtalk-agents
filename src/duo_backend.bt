@@ -8,13 +8,15 @@ type DuoTurn = #none | #running | #cancelled
 /// It speaks the Agent Client Protocol, version 1: JSON-RPC, one message per line on stdio.
 ///
 /// Rights: there is one level, "read". Duo runs in its plan mode, in which GitLab gives it
-/// no tool to write or run anything, and with its own sandbox on. Every question it asks
+/// no tool that writes files (before 19.2 it has one that runs git, but asks first), and with
+/// its own sandbox on. Every question it asks
 /// is refused, each time with an event "permission_denied". It gets no MCP servers. The
 /// session doesn't start if one of these can't be had ("unsafe_configuration"):
 /// - Duo is older than `minimumVersion`, or doesn't confirm the plan mode;
 /// - the sandbox needs something that isn't there (it exists on macOS and Linux only);
 /// - `~/.gitlab/duo/trusted_commands.json` exists, as it lets a program out of the sandbox;
 /// - the project has MCP servers for Duo, in `.gitlab/duo/mcp.json`.
+/// The last two are looked at before each turn as well.
 ///
 /// Sign-in: Duo uses the one that is stored on this machine, by `glab auth login` or by
 /// `duo` itself. No token is taken or passed on, and of the environment only the variables
@@ -33,7 +35,7 @@ type DuoTurn = #none | #running | #cancelled
 ///
 /// Config: a plain Dictionary. A key that isn't one of these, or a value of the wrong type,
 /// fails `startSession` with the kind "invalid_option". All are optional: "command" (default
-/// "duo"; words are split at spaces, so "glab duo cli --yes" works), "permission" (only
+/// "duo"; a program, or "glab duo cli --yes", and no other arguments), "permission" (only
 /// "read"), "readTimeoutMs" (60000; Duo signs in while it starts), "turnTimeoutMs" (1800000),
 /// "cancelTimeoutMs" (10000), "stateDir" (see `DuoHome`), "resumeSessionId", "model",
 /// "systemPrompt" (put before the first prompt), "env", "cleanEnv" and "commandPrefix". Of
@@ -62,6 +64,10 @@ typed Actor subclass: DuoBackend
   state: homeRoot :: String | Nil = nil
   /// The configuration directory of this session, while there is one.
   state: configHome :: String | Nil = nil
+  /// The environment that Duo was started with.
+  state: given :: Dictionary = #{}
+  /// The note that the last turn ended well (`DuoHome noteEnded:in:`). Nil if there is none.
+  state: note :: String | Nil = nil
   state: nextId :: Integer = 1
   state: sessionId :: String | Nil = nil
   /// Whether the session can take a prompt: it is new, or its last turn ended normally.
@@ -81,7 +87,7 @@ typed Actor subclass: DuoBackend
   state: unreadLines :: Integer = 0
 
   class secretState -> List(Symbol) =>
-    #(#env, #said, #lastMessage, #systemPrompt)
+    #(#env, #given, #said, #lastMessage, #systemPrompt)
 
   class secretSelectors -> List(Symbol) =>
     #(
@@ -108,7 +114,7 @@ typed Actor subclass: DuoBackend
       config: config :: Dictionary
       onEvent: callback :: Block(Dictionary, Object) | Nil -> DuoBackend =>
     self spawnWith: (self settingsFrom: config
-      |> at: #workspacePath put: ((File absolutePath: workspacePath) valueOr: workspacePath)
+      |> at: #workspacePath put: (RealPath of: workspacePath)
       |> at: #onEvent put: callback
     )
 
@@ -145,11 +151,24 @@ typed Actor subclass: DuoBackend
     servers isEmpty ifFalse: [^"mcpServers can't be used with Duo: here it gets none"]
     (config at: "reasoning" ifAbsent: [nil]) isNil
       ifFalse: [^"reasoning can't be set for Duo: it has no such setting"]
+    command := (config at: "command" ifAbsent: [nil]) ifNil: ["duo"]
+    (self isCommand: command) ifFalse: [
+      ^"command can only be a program, or ""glab duo cli --yes"": options of Duo's could give it more rights"
+    ]
     #("readTimeoutMs", "turnTimeoutMs", "cancelTimeoutMs") do: [:key |
       limit :: Integer := (config at: key ifAbsent: [nil]) ifNil: [1]
       limit > 0 ifFalse: [^"{key} must be more than 0"]
     ]
     nil
+
+  /// Is `command` a program without arguments, or glab with those that start Duo?
+  class isCommand: command :: String -> Boolean =>
+    #(#(), #("duo", "cli", "--yes")) includes: (self splitCommand: command) rest
+
+  class splitCommand: command :: String -> List(String) =>
+    (File exists: command)
+      ifTrue: [#(command)]
+      ifFalse: [(command splitOn: " ") reject: [:word | word isEmpty]]
 
   // --- What can be told before Duo is started ---
 
@@ -197,10 +216,7 @@ typed Actor subclass: DuoBackend
   /// The words that start Duo. The sandbox is asked for as an option, not as a variable:
   /// a version without it then doesn't start, instead of ignoring it.
   class wordsFor: command :: String -> List(String) =>
-    words := (File exists: command)
-      ifTrue: [#(command)]
-      ifFalse: [(command splitOn: " ") reject: [:word | word isEmpty]]
-    words ++ #("--sandbox", "true", "--log-level", "error", "acp")
+    (self splitCommand: command) ++ #("--sandbox", "true", "--log-level", "error", "acp")
 
   // --- Reading Duo's messages ---
 
@@ -280,6 +296,8 @@ typed Actor subclass: DuoBackend
     self.configProblem ifNotNil: [:problem | ^Result error: (DuoError invalidOption: problem)]
     problem := DuoEnvironment problemIn: self.env
     problem isNil ifFalse: [^Result error: (DuoError invalidEnvironment: problem)]
+    (self hasField: #proc)
+      ifTrue: [^Result error: (DuoError unsupported: "the session has been started already")]
     started := [self openSession]
       on: Error
       do: [:e |
@@ -295,18 +313,22 @@ typed Actor subclass: DuoBackend
 
   openSession -> Result(Dictionary, AgentError) =>
     env := DuoEnvironment from: self.env cleanEnv: self.cleanEnv
+    // Without one Duo asks the system for it, and the checks here would look elsewhere.
+    ((env at: "HOME" ifAbsent: [""]) startsWith: "/") ifFalse: [
+      System osFamily =:= "win32" ifFalse: [
+        ^Result error: (DuoError
+          invalidEnvironment: "HOME must be the path of a directory: Duo has its sign-in there"
+        )
+      ]
+    ]
     objection := DuoBackend objectionTo: self.workspacePath env: env prefix: self.commandPrefix
     objection isNil ifFalse: [^Result error: (DuoError unsafeConfiguration: objection)]
-    root := self.stateDir ifNil: [DuoHome defaultRoot: env]
-    root isNil ifTrue: [
-      ^Result
-        error: (DuoError invalidEnvironment: "there is no HOME, which Duo needs for its sign-in")
-    ]
+    root := self.stateDir ifNil: [(DuoHome defaultRoot: env) ifNil: [""]]
     home := (File absolutePath: root) valueOr: root
     self.homeRoot := home
     resumeId := self.resumeSessionId
-    (resumeId isNil or: [DuoHome hasEnded: resumeId in: home])
-      ifFalse: [^Result error: DuoError resumeUnsupported]
+    self.note := resumeId isNil ifTrue: [nil] ifFalse: [DuoHome noteOf: resumeId in: home]
+    (resumeId isNil or: [self.note notNil]) ifFalse: [^Result error: DuoError resumeUnsupported]
     made := DuoHome newConfigIn: home
     made isError ifTrue: [
       ^Result error: (DuoError
@@ -315,12 +337,13 @@ typed Actor subclass: DuoBackend
       )
     ]
     self.configHome := made unwrap
+    self.given := DuoEnvironment complete: env configHome: made unwrap model: self.model
     words := DuoBackend wordsFor: self.command
     opened := CliProcess
       open: words first
       args: words rest
       prefix: self.commandPrefix
-      env: (DuoEnvironment complete: env configHome: made unwrap model: self.model)
+      env: self.given
       cleanEnv: true
       dir: self.workspacePath
       errorClass: DuoError
@@ -404,14 +427,20 @@ typed Actor subclass: DuoBackend
       ^Result error: (DuoError unsupported: "a turn is running, and Duo takes one at a time")
     ]
     self.isUsable ifFalse: [^Result error: DuoError resumeUnsupported]
+    // Duo reads these files again for each turn.
+    objection := DuoBackend
+      objectionTo: self.workspacePath
+      env: self.given
+      prefix: self.commandPrefix
+    objection isNil ifFalse: [^Result error: (DuoError unsafeConfiguration: objection)]
     id := self.sessionId ifNil: [""]
-    // From here until the turn has ended well, nobody may resume the session.
-    (DuoHome forgetEnded: id in: (self.homeRoot ifNil: [""])) ifFalse: [
-      ^Result error: (DuoError
-        turnFailed: "how the last turn ended is noted in a file that can't be removed"
-      )
-    ]
+    // From here until the turn has ended well, nobody else can go on with the session. If
+    // another process has done so since, this one can't.
     self.isUsable := false
+    note := self.note
+    (note isNil or: [DuoHome claim: id note: note in: (self.homeRoot ifNil: [""])])
+      ifFalse: [^Result error: DuoError resumeUnsupported]
+    self.note := nil
     self.said := ""
     self.saidIn := nil
     self.lastMessage := nil
@@ -508,8 +537,10 @@ typed Actor subclass: DuoBackend
     Logger info: "duo turn completed"
     self.lastMessage := self.said =:= "" ifTrue: [nil] ifFalse: [self.said]
     self.isUsable := true
-    (DuoHome noteEnded: (self.sessionId ifNil: [""]) in: (self.homeRoot ifNil: [""])) isError
+    noted := DuoHome noteEnded: (self.sessionId ifNil: [""]) in: (self.homeRoot ifNil: [""])
+    noted isError
       ifTrue: [Logger warn: "duo session can't be resumed later: its end could not be noted"]
+      ifFalse: [self.note := noted unwrap]
     Result ok: #{"status" => "completed", "message" => answer unwrap}
 
   /// Timeout error in this backend's taxonomy (AgentBackend seam).
@@ -609,7 +640,7 @@ typed Actor subclass: DuoBackend
 
   secrets -> List =>
     ErrorText
-      secretsIn: (CliProcess secretsOf: self.env cleanEnv: true)
+      secretsIn: (CliProcess secretsOf: self.given cleanEnv: true)
       mcpServers: #{}
       inherited: #()
 

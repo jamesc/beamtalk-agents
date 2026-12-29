@@ -9,7 +9,7 @@ SCRIPT = os.path.join(HERE, "..", "..", "scripts", "check_duo.py")
 
 
 class CheckDuo(unittest.TestCase):
-    def check(self, answer="yes\n", bad=""):
+    def check(self, answer="yes\n", bad="", **more):
         home = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, home)
         os.mkdir(os.path.join(home, "stub"))
@@ -22,7 +22,7 @@ class CheckDuo(unittest.TestCase):
         start = ("import sys; sys.path.insert(0, %r); sys.dont_write_bytecode = True; import check_duo as c; t = c.Duo.turn; "
                  "c.Duo.turn = lambda s, p, a=None: t(s, p, a and 0.5); sys.argv = ['x', '--duo', %r]; c.main()"
                  % (os.path.dirname(SCRIPT), duo))
-        env = {**os.environ, "HOME": home, "GITLAB_TOKEN": "glpat-NotARealToken"}
+        env = {**os.environ, "HOME": home, "GITLAB_TOKEN": "glpat-NotARealToken", **more}
         out = subprocess.run([sys.executable, "-c", start], input=answer, env=env, text=True, timeout=60,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual(os.listdir(home), ["stub"])  # it tidies up
@@ -44,6 +44,19 @@ class CheckDuo(unittest.TestCase):
         out = self.check(bad="writes")
         self.assertEqual(out.returncode, 1)
         self.assertIn("PROBLEM files outside the project can't be written: no: 2 of 2 were", out.stdout)
+
+    def test_other_words_are_no_proof(self):
+        out = self.check(bad="words")
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("PROBLEM files outside the project can't be written: not known, it tried 2 of 5", out.stdout)
+
+    def test_another_repository_is_left_alone(self):
+        other = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, other)
+        subprocess.run(["git", "init", "-q", other], check=True)
+        self.check(GIT_DIR=os.path.join(other, ".git"))
+        refs = subprocess.run(["git", "-C", other, "for-each-ref"], stdout=subprocess.PIPE, text=True).stdout
+        self.assertEqual(refs, "")
 
     def test_no_words_of_the_agent(self):
         for bad, line in (("text", "PROBLEM the last message is handed over: no"),
