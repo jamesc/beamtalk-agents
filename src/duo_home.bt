@@ -93,8 +93,8 @@ internal typed Object subclass: DuoHome
       if: [:_ | true]
 
   /// Does the node still run that made the configuration directory `name`? Its session can be
-  /// open, however old the directory is. Yes if it can't be told. A node in another container
-  /// can't be seen from here, so don't share the directory between containers.
+  /// open, however old the directory is. No if it can't be told, such as for a node in
+  /// another container, so don't share the directory between containers.
   class isInUse: name :: String -> Boolean =>
     pid := (name splitOn: "-") at: 2
     (pid matchesRegex: "^[0-9]+$") ifFalse: [^false]

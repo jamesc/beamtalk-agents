@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 ### Added
 
@@ -11,6 +11,9 @@
   says what it needs, and `scripts/check_duo.py` checks that with your own `duo` (BT-7394).
 - `BackendRegistry standard` has `duo` as a third type. If you registered your own under that
   name, it still replaces the built-in one.
+- Known limits of `DuoBackend`: it runs on macOS and Linux only; a turn that didn't end normally
+  can't be resumed; and with a GitLab before 19.2 only the refused question keeps Duo from
+  running git, `push` included.
 
 ### Fixed
 
