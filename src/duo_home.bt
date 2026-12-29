@@ -1,0 +1,91 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// DuoHome — what `DuoBackend` keeps on disk, in a directory that only its owner can read:
+///
+/// - `config-<uuid>`: a configuration directory for one session, with nothing in it that
+///   gives Duo more rights (its own has hooks, MCP servers, plugins and permissions).
+///   It is removed with the session; one that a killed node left goes after a week.
+/// - `ended/<hash>`: an empty file for each session whose last turn ended as it should.
+///   Only such a session can be resumed, so a missing file is never a risk.
+///
+/// By default it is in the user's state directory and not in the temporary one, since a
+/// sandbox of Duo lets commands write there.
+internal typed Object subclass: DuoHome
+
+  /// The settings of a session: no web search, and no telemetry, which the person may
+  /// have turned off in the settings that Duo doesn't read here.
+  class settings -> Dictionary =>
+    #{"webSearch" => #{"enabled" => false}, "telemetry" => #{"enabled" => false}}
+
+  /// The default for `root`, or nil if `env` doesn't say where the user's files are.
+  class defaultRoot: env :: Dictionary -> String | Nil =>
+    state := env at: "XDG_STATE_HOME" ifAbsent: [""]
+    state =:= "" ifFalse: [^"{state}/beamtalk-agents/duo"]
+    home := env at: "HOME" ifAbsent: [""]
+    home =:= "" ifTrue: [nil] ifFalse: ["{home}/.local/state/beamtalk-agents/duo"]
+
+  /// Makes a configuration directory and answers its path, the `XDG_CONFIG_HOME` for Duo.
+  class newConfigIn: root :: String -> Result(String, Exception) =>
+    config := "{root}/config-{Uuid v4 asString}"
+    made := Result tryDo: [
+      self prepare: root
+      // Best effort: what is left over must not fail this session.
+      Result tryDo: [self sweep: root]
+      self prepare: config
+      (File mkdirAll: "{config}/gitlab/duo") unwrap
+      (File writeAll: "{config}/gitlab/duo/settings.json" contents: (Json generate: self settings)
+      ) unwrap
+      config
+    ]
+    made isError ifTrue: [File deleteAll: config]
+    made
+
+  class prepare: dir :: String -> Nil =>
+    (File mkdirAll: dir) unwrap
+    PrivateFile close: dir mode: 8r700
+
+  class removeConfig: config :: String -> Nil =>
+    File deleteAll: config
+    nil
+
+  class markFor: sessionId :: String in: root :: String -> String =>
+    hash := Erlang crypto hash: #sha256 with: sessionId
+    "{root}/ended/{((Erlang binary) encode_hex: hash)}"
+
+  class hasEnded: sessionId :: String in: root :: String -> Boolean =>
+    File exists: (self markFor: sessionId in: root)
+
+  /// Notes that the last turn of the session ended as it should.
+  class noteEnded: sessionId :: String in: root :: String -> Result(Nil, Exception) =>
+    Result tryDo: [
+      self prepare: "{root}/ended"
+      (File writeAll: (self markFor: sessionId in: root) contents: "") unwrap
+      nil
+    ]
+
+  /// Takes the note back. False if it is still there.
+  class forgetEnded: sessionId :: String in: root :: String -> Boolean =>
+    File delete: (self markFor: sessionId in: root)
+    (self hasEnded: sessionId in: root) not
+
+  class sweep: root :: String -> Nil =>
+    self sweep: root olderThan: 7 * 86400 if: [:name | name startsWith: "config-"]
+    self sweep: "{root}/ended" olderThan: 30 * 86400 if: [:_ | true]
+
+  class sweep: dir :: String
+      olderThan: seconds :: Integer
+      if: ours :: Block(String, Boolean) -> Nil =>
+    (File isDirectory: dir) ifFalse: [^nil]
+    now := DateTime now asTimestamp
+    (File listDirectory: dir) unwrap do: [:name :: String |
+      path := "{dir}/{name}"
+      (ours value: name) ifTrue: [
+        // Another node may remove it while we look.
+        Result tryDo: [
+          now - (File lastModified: path) unwrap asTimestamp > seconds
+            ifTrue: [File deleteAll: path]
+        ]
+      ]
+    ]
+    nil

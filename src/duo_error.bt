@@ -1,0 +1,69 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// DuoError — typed error for failures of GitLab Duo's CLI. The kinds have the names that
+/// CodexError and ClaudeError use for the same thing.
+typed AgentError subclass: DuoError
+  field: exitCode :: Integer | Nil = nil
+
+  /// There is no such program.
+  class notFound: detail :: String -> DuoError =>
+    self new: #{#kind => "not_found", #detail => detail, #reason => #not_found}
+
+  /// The CLI is there, or may be, but could not be started (see `reason`).
+  class cannotStart: detail :: String reason: reason :: Symbol | Nil -> DuoError =>
+    self new: #{#kind => "cannot_start", #detail => detail, #reason => reason}
+
+  /// The environment given for the CLI can't be used.
+  class invalidEnvironment: detail :: String -> DuoError =>
+    self new: #{#kind => "invalid_environment", #detail => detail}
+
+  /// The config has a key that isn't known, or a value that can't be used.
+  class invalidOption: detail :: String -> DuoError =>
+    self new: #{#kind => "invalid_option", #detail => detail}
+
+  /// Duo can't be held to reading only.
+  class unsafeConfiguration: detail :: String -> DuoError =>
+    self new: #{#kind => "unsafe_configuration", #detail => detail}
+
+  class responseTimeout: method :: String -> DuoError =>
+    self new: #{#kind => "response_timeout", #detail => method}
+
+  /// `reason` says what kind of failure it was, in this package's own words.
+  class portExit: exitCode :: Integer reason: reason :: String | Nil -> DuoError =>
+    self new: #{
+      #kind => "port_exit",
+      #exitCode => exitCode,
+      #detail => (self exitDetail: exitCode reason: reason)
+    }
+
+  class startupFailed: detail :: AgentError -> DuoError =>
+    self new: #{#kind => "startup_failed", #detail => detail}
+
+  class turnFailed: detail :: String -> DuoError =>
+    self new: #{#kind => "turn_failed", #detail => detail}
+
+  class turnCancelled -> DuoError => self new: #{#kind => "turn_cancelled"}
+
+  /// The turn limit was reached, after `unread` lines that could not be read.
+  class turnTimeoutUnread: unread :: Integer -> DuoError =>
+    self new: #{#kind => "turn_timeout", #detail => (self unreadDetail: unread)}
+
+  /// Duo answered a request with an error.
+  class requestFailed: detail :: String -> DuoError =>
+    self new: #{#kind => "request_failed", #detail => detail}
+
+  /// GitLab has no session by the id that was to be resumed.
+  class unknownSession: detail :: String -> DuoError =>
+    self new: #{#kind => "unknown_session", #detail => detail}
+
+  /// The session's last turn did not end as it should, or nobody knows how it ended.
+  class resumeUnsupported -> DuoError =>
+    self new: #{
+      #kind => "resume_unsupported",
+      #detail => "this session can't be resumed: its last turn isn't known to have ended normally. Start a new one, with what was said so far in the prompt"
+    }
+
+  /// `DuoBackend` can't do what was asked. Nothing was sent to Duo.
+  class unsupported: detail :: String -> DuoError =>
+    self new: #{#kind => "unsupported", #detail => detail}

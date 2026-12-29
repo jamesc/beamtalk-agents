@@ -18,7 +18,9 @@
 ///   the CLI's command and arguments follow as arguments of it. None by default.
 ///   Any user of the machine can read them, so put no secret in them.
 ///
-/// Both backends keep `env` and `mcpServers` out of status and crash reports, and neither puts them
+/// DuoBackend takes no `mcpServers` and no `reasoning`, and only some variables in `env`.
+///
+/// All backends keep `env` and `mcpServers` out of status and crash reports, and none puts them
 /// on a command line. Other actors' reports hide them too (`secretFields`), and `printString` shows
 /// only their names; the values are still there to any code that reads the fields.
 ///

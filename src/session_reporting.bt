@@ -4,7 +4,7 @@
 /// SessionReporting — optional companion to AgentBackend: `sessionResult`
 /// answers a SessionResult (session id for resume, usage, transcript reference, last
 /// message), the same shape for every backend that implements it.
-/// ClaudeBackend and CodexClient do; a backend that does not stays a valid
+/// ClaudeBackend, CodexClient and DuoBackend do; a backend that does not stays a valid
 /// AgentBackend.
 Protocol define: SessionReporting
   sessionResult -> SessionResult

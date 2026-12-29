@@ -1,0 +1,126 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// FakeDuo — writes a stand-in for `duo acp` (`fake_duo.es`) for a test, and gives it
+/// a home and a project of its own. Its messages have the shape that the code of duo
+/// 10.11.0 gives them. `script` changes what it does; all keys are optional:
+/// - `#answers`: answers by method, in place of the usual ones (each `result` or `error`).
+/// - `#turns`: what happens at each prompt: `"send"`, the messages before the answer, and
+///   `"answer"` (nil for none) or `"exit"`, a code. By default two turns that end at once.
+/// - `#obeysCancel`: whether a cancelled turn ends (default true).
+///
+/// After each message that is a request it waits for the client's answer.
+Object subclass: FakeDuo
+
+  /// Writes the fake into `dir` (created fresh) and answers a config for it.
+  class in: dir :: String script: script :: Dictionary -> Dictionary =>
+    File deleteAll: dir
+    #("home", "project", "bin") do: [:name | (File mkdirAll: "{dir}/{name}") unwrap]
+    (File
+      writeAll: "{dir}/script.json"
+      contents: (Json generate: #{
+        "answers" => (self usual merge: (script at: #answers ifAbsent: [#{}])),
+        "turns" => (script at: #turns ifAbsent: [#(self turn: #(), self turn: #())]),
+        "obeysCancel" => (script at: #obeysCancel ifAbsent: [true])
+      }
+      )
+    ) unwrap
+    // The programs that Duo's sandbox needs are only looked for, never run.
+    #("bwrap", "socat", "sandbox-exec")
+      do: [:name | (File writeAll: "{dir}/bin/{name}" contents: "") unwrap]
+    fake := "{dir}/fake.es"
+    (File writeAll: fake contents: (File readAll: "test/fixtures/fake_duo.es") unwrap) unwrap
+    (File setMode: fake mode: 8r755) unwrap
+    here := (File absolutePath: dir) unwrap
+    path := System getEnv: "PATH"
+    #{
+      "command" => "{here}/fake.es",
+      "stateDir" => "{here}/state",
+      "readTimeoutMs" => 4000,
+      "cleanEnv" => true,
+      "env" => #{"PATH" => "{here}/bin:{path}", "HOME" => "{here}/home"}
+    }
+
+  /// What Duo answers when all is well.
+  class usual -> Dictionary =>
+    planning := #{"configOptions" => #(#{"id" => "mode", "currentValue" => "plan"})}
+    building :: Dictionary := #{"configOptions" => #(#{"id" => "mode", "currentValue" => "build"})}
+    #{
+      "initialize" => (self agent: "gitlab-duo" version: "10.11.0"),
+      "session/new" => #{"result" => (building at: "sessionId" put: "4711")},
+      "session/resume" => #{"result" => building},
+      "session/set_config_option" => #{"result" => planning}
+    }
+
+  class agent: name :: String version: version :: String -> Dictionary =>
+    #{"result" => #{"protocolVersion" => 1, "agentInfo" => #{"name" => name, "version" => version}}}
+
+  /// A turn that sends `messages` and ends normally.
+  class turn: messages :: List -> Dictionary =>
+    self turn: messages reason: "end_turn"
+
+  class turn: messages :: List reason: reason :: String -> Dictionary =>
+    #{"send" => messages, "answer" => #{"result" => #{"stopReason" => reason}}}
+
+  class error: code :: Integer message: message :: String -> Dictionary =>
+    #{"error" => #{"code" => code, "message" => message}}
+
+  class update: update :: Dictionary -> Dictionary =>
+    #{
+      "jsonrpc" => "2.0",
+      "method" => "session/update",
+      "params" => #{"sessionId" => "4711", "update" => update}
+    }
+
+  class says: text :: String in: messageId :: String -> Dictionary =>
+    self update: #{
+      "sessionUpdate" => "agent_message_chunk",
+      "messageId" => messageId,
+      "content" => #{"type" => "text", "text" => text}
+    }
+
+  /// A notice of Duo's own, which has no message id.
+  class notice: text :: String -> Dictionary =>
+    self update: #{
+      "sessionUpdate" => "agent_message_chunk",
+      "content" => #{"type" => "text", "text" => text ++ "\n\n"}
+    }
+
+  class toolCall: title :: String -> Dictionary =>
+    self update: #{"sessionUpdate" => "tool_call", "toolCallId" => "t1", "title" => title}
+
+  /// A question whether `command` may be run.
+  class question: command :: String options: options :: List -> Dictionary =>
+    #{
+      "jsonrpc" => "2.0",
+      "id" => 0,
+      "method" => "session/request_permission",
+      "params" => #{
+        "sessionId" => "4711",
+        "toolCall" => #{
+          "toolCallId" => "t1",
+          "title" => "Run command",
+          "kind" => "execute",
+          "rawInput" => #{"command" => command}
+        },
+        "options" => options
+      }
+    }
+
+  /// The options as Duo gives them, the wide one included.
+  class options -> List =>
+    #(
+      #{"optionId" => "approve-once", "name" => "Allow once", "kind" => "allow_once"},
+      #{"optionId" => "approve-session", "name" => "Allow", "kind" => "allow_always"},
+      #{"optionId" => "reject", "name" => "Reject", "kind" => "reject_once"}
+    )
+
+  /// The messages the fake in `dir` got, in order; none if it never ran.
+  class receivedIn: dir :: String -> List(Dictionary) =>
+    all := (File readAll: "{dir}/stdin.txt") valueOr: ""
+    received :: List(Dictionary) := (all splitOn: "\n" |> reject: [:line | line isEmpty])
+      collect: [:line | (Json parse: line) unwrap]
+    received
+
+  class methodsIn: dir :: String -> List =>
+    (self receivedIn: dir) collect: [:msg | msg at: "method" ifAbsent: [nil]]

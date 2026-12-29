@@ -1,8 +1,8 @@
 # agents
 
-Agent backends for Beamtalk: `CodexClient` and `ClaudeBackend` subprocess
-clients behind the `AgentBackend` seam, with `CodexError`/`ClaudeError`
-taxonomies on a vendored `TaggedError` base.
+Agent backends for Beamtalk: `CodexClient`, `ClaudeBackend` and `DuoBackend` subprocess
+clients behind the `AgentBackend` seam, with `CodexError`/`ClaudeError`/`DuoError`
+taxonomies on a vendored `TaggedError` base. `DuoBackend` (GitLab Duo) [only reads](#duo).
 
 ## Requirements
 
@@ -15,7 +15,7 @@ else `startSession` fails with an error of kind `invalid_option` that names the 
 nothing is started. Otherwise a misspelt `"allowedTools"` or `"cleanEnv"` would go
 unnoticed, and the agent would have more than you meant.
 
-| Value | Keys of both backends |
+| Value | Keys of all backends |
 |---|---|
 | a string | `"command"`, `"resumeSessionId"`, `"model"`, `"reasoning"`, `"systemPrompt"` |
 | an integer | `"readTimeoutMs"` |
@@ -23,8 +23,10 @@ unnoticed, and the agent would have more than you meant.
 | a dictionary | `"env"`, `"mcpServers"` |
 | a list of strings | `"commandPrefix"` |
 
-[What an agent may do](#what-an-agent-may-do) has those of one backend only. The other
-refuses them, so don't use one config for both. A known key that is nil counts as left out.
+`DuoBackend` refuses `"reasoning"` and `"mcpServers"`, though.
+
+[What an agent may do](#what-an-agent-may-do) has those of one backend only. The others
+refuse them, so don't use one config for all. A known key that is nil counts as left out.
 What is inside `"env"` and `"mcpServers"` isn't checked.
 
 ## A clean environment
@@ -51,6 +53,7 @@ To find its login, each CLI needs one of:
 |---|---|
 | `claude` | `HOME` (`USERPROFILE` on Windows), or `CLAUDE_CONFIG_DIR`, for a `claude login`; else `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` |
 | `codex` | `HOME` (for `~/.codex`) or `CODEX_HOME`, holding a `codex login` |
+| `duo` | `HOME`, for a sign-in of `glab` or of `duo` itself. It takes [no other](#duo) |
 
 For `codex`, `OPENAI_API_KEY` or `CODEX_API_KEY` alone did not sign the
 app-server in (0.179.0); run `codex login --with-api-key` with the same `HOME`
@@ -79,6 +82,7 @@ command that would have been started without a prefix:
 |---|---|
 | `ClaudeBackend` | `claude --input-format stream-json ...` |
 | `CodexClient` | `/bin/bash -lc "codex app-server"`, or with `cleanEnv` `/bin/bash --norc --noprofile -c "codex app-server"` |
+| `DuoBackend` | `duo --sandbox true --log-level error acp` |
 
 No shell reads the words. The program has to:
 
@@ -134,7 +138,7 @@ to check a picture as soon as somebody chooses it.
 - **Of an animation** Claude sees the first frame only.
 - The bytes are kept out of the log, of `printString` and of crash reports.
 
-**`CodexClient` can't send pictures.** With any, it answers an error of kind `unsupported`,
+**`CodexClient` and `DuoBackend` can't send pictures.** With any, they answer an error of kind `unsupported`,
 and nothing is sent. Codex's [documentation](https://learn.chatgpt.com/docs/app-server)
 names a web address or the path of a file for a picture, and no way to give its bytes.
 
@@ -354,7 +358,8 @@ From the call on, each `permission_request` about a tool of an MCP server has th
 - **If Claude Code refuses or answers in another form, there is no event**, and every tool
   counts as one that writes. Without a running CLI, `askMcpStatus` answers an error of kind
   `not_running`.
-- **`CodexClient` can't do this**: `askMcpStatus` answers an error of kind `unsupported`.
+- **`CodexClient` and `DuoBackend` can't do this**: `askMcpStatus` answers an error of kind
+  `unsupported`.
   Codex's documentation doesn't say whether it passes on what a server declares, and there
   `"allowedMcpTools"` settles every tool without a question.
 
@@ -526,6 +531,61 @@ This was checked on Linux with Codex 0.179.0 and a stand-in for the model
   shell there;
 - an administrator's files in `/etc/codex`. Their rules, if any, still apply.
 
+### Duo
+
+`DuoBackend` (type `duo`) runs GitLab Duo's CLI, `duo acp`, as an agent that **only reads**: a
+reviewer, say. Editing and running commands aren't built, and a config that asks for them
+fails with an error that says so. It needs macOS or Linux, and duo 10.11.0 or later.
+
+```beamtalk
+backend := DuoBackend start: "/work/project" config: #{"command" => "glab duo cli --yes"} onEvent: nil
+```
+
+| Key | Value |
+|---|---|
+| `"command"` | `"duo"` (default), or `"glab duo cli --yes"`. Split at spaces; no shell reads it |
+| `"permission"` | only `"read"`, which is the default |
+| `"turnTimeoutMs"` | the time for a turn, 1800000 (30 minutes) by default |
+| `"cancelTimeoutMs"` | how long a turn that is out of time has to end, 10000 by default |
+| `"stateDir"` | where its files are: `~/.local/state/beamtalk-agents/duo` by default. Keep it out of the project and of the temporary directory |
+
+**What holds it to reading.** Duo runs in its plan mode, in which it has no tool that writes or
+runs a command, and with its sandbox on. So files outside the project can't be written, nor those in it.
+Every question it asks is refused, with an event `permission_denied`. It gets no MCP servers and
+no web search.
+
+`startSession` fails with the kind `unsafe_configuration`, and nothing goes to the model, if
+
+- Duo is older, or doesn't confirm the plan mode;
+- the sandbox can't start: Windows has none, and Linux needs `bwrap` and `socat`;
+- `~/.gitlab/duo/trusted_commands.json` exists, which lets programs out of the sandbox;
+- the project, or a directory above it in its repository, has `.gitlab/duo/mcp.json`.
+
+With a [`commandPrefix`](#words-before-the-command) the last three look at this machine, and not
+into a container, where only Duo itself can refuse. There, see to them yourself.
+
+**The sign-in** is the one that is stored on the machine, by `glab auth login` or by `duo`. No
+token is taken: only the variables in `DuoEnvironment allowed` reach Duo, and an `"env"`
+with any other fails with `invalid_environment`. What the sign-in may do on GitLab, Duo may
+do as well, so the rights above are what keeps it from pushing.
+
+**Its settings.** Your own settings, hooks, plugins and MCP servers are left out, by an
+`XDG_CONFIG_HOME` of its own for each session. Still read are `AGENTS.md`, rules and skills, those
+of the project and those in your home directory, and an administrator's settings.
+A prompt that begins with `/` isn't taken for one of Duo's commands.
+
+**How a turn ends.** Out of time, it is cancelled, then Duo is stopped (`turn_timeout`). Only a
+session whose last turn ended normally can go on or be resumed. For any other the error is
+of kind `resume_unsupported`: start a new session, and put what was said before in its
+prompt. This is noted in `"stateDir"`, so it also holds after a crash of this node.
+
+**Tokens.** Duo doesn't say how many it used. `usage` is empty, and not 0, so a limit on
+tokens can't hold it. The time for a turn can.
+
+This was tested against a stand-in for Duo, and `duo acp` was tried once with a signed-in Duo.
+`python3 scripts/check_duo.py` checks what it relies on with your own `duo`, in
+less than ten minutes: run it before the first use, and after an update of Duo.
+
 ## Token usage
 
 `sessionResult` answers a `SessionResult` with two token figures. They cover
@@ -538,6 +598,7 @@ A backend class answers the same as `usageScope` before any session.
 |---|---|---|---|---|
 | `ClaudeBackend` | `#turn` | the latest turn | left out | left out |
 | `CodexClient` | `#session` | the thread so far | part of `input` (not checked) | not checked |
+| `DuoBackend` | `#unknown` | nothing: it is an empty dictionary, as Duo doesn't say | - | - |
 
 For Claude `total` is `input` plus `output`. For Codex all three are the
 app-server's `tokenUsage.total`.
@@ -556,7 +617,8 @@ models. Each is a running total: use the latest, and don't sum them over turns.
 It is nil until a `result` has reported tokens. A resumed session counts the
 earlier turns too, if Claude Code is 2.1.277 or later and the earlier process
 exited normally; otherwise the totals start at zero. `/clear`, sent as a
-prompt, starts them over. `CodexClient` leaves `sessionUsage` nil.
+prompt, starts them over. `CodexClient` and
+`DuoBackend` leave `sessionUsage` nil.
 
 The `"usage"` of an `onEvent` event is what that one message reports, and is not
 either of these figures. It is nil for a message that reports none, and for a
@@ -582,6 +644,9 @@ without them: `codex` for `CodexClientIntegrationTest`, `claude` for
 
 `scripts/check_codex_policy.py` runs the real `codex` against hostile settings
 and workspaces, and needs no account. Run it after an update of Codex.
+
+`scripts/check_duo.py` needs a signed-in `duo` ([Duo](#duo)). Its own test doesn't:
+`python3 test/scripts/test_check_duo.py`.
 
 ## License
 

@@ -1,0 +1,55 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// DuoEnvironment — the variables that Duo's CLI is started with. Many others change
+/// what it may do (one takes all its questions away, one starts a project's hooks, one
+/// is a token), and new ones come with its versions. So only those named here get
+/// through, whether from this node or from the session's `env`.
+internal typed Object subclass: DuoEnvironment
+
+  /// Where things are, how to get to the network, and which GitLab it is.
+  class allowed -> List(String) =>
+    CliProcess basicVariables
+      ++ #(
+        "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy",
+        "all_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+        "GITLAB_URL", "GITLAB_BASE_URL", "GITLAB_HOST", "GLAB_CONFIG_DIR", "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"
+      )
+
+  /// What is wrong with `env`, or nil. The text has names only.
+  class problemIn: env :: Dictionary -> String | Nil =>
+    refused := env keys reject: [:name :: Object | self allowed includes: name]
+    refused isEmpty ifTrue: [^nil]
+    names := (refused collect: [:name :: Object | name printString]) sort join: ", "
+    "env has variables that Duo doesn't get here: {names}. It takes no token either: Duo uses the sign-in that is stored on this machine"
+
+  /// The whole environment: `env`, and unless it is to be a clean one, what this node
+  /// has of the allowed variables.
+  class from: env :: Dictionary cleanEnv: cleanEnv :: Boolean -> Dictionary =>
+    cleanEnv ifTrue: [^env]
+    inherited := self allowed
+      inject: #{}
+      into: [:found :: Dictionary :name :: String |
+        value := System getEnv: name
+        value isNil ifTrue: [found] ifFalse: [found at: name put: value]
+      ]
+    inherited merge: env
+
+  /// `env` with Duo's own settings: its configuration in `configHome`, and the model.
+  class complete: env :: Dictionary
+      configHome: configHome :: String
+      model: model :: String | Nil -> Dictionary =>
+    full := env at: "XDG_CONFIG_HOME" put: configHome
+    folder := self glabFolderFor: env
+    folder isNil ifFalse: [full := full at: "GLAB_CONFIG_DIR" put: folder]
+    model isNil ifTrue: [full] ifFalse: [full at: "GITLAB_DUO_MODEL" put: model]
+
+  /// Where glab keeps its sign-in on a Mac, if it wouldn't look there with an
+  /// `XDG_CONFIG_HOME`; else nil. The folder it looks in first needs no help.
+  class glabFolderFor: env :: Dictionary -> String | Nil =>
+    (env includesKey: "GLAB_CONFIG_DIR") ifTrue: [^nil]
+    home := env at: "HOME" ifAbsent: [""]
+    (File exists: "{home}/.config/glab-cli/config.yml") ifTrue: [^nil]
+    folder := "{home}/Library/Application Support/glab-cli"
+    (File exists: "{folder}/config.yml") ifTrue: [folder] ifFalse: [nil]
