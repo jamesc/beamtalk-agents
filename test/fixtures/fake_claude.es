@@ -5,7 +5,8 @@
 %% A fake `claude` CLI, set up by fake_claude.bt through script.json (next to
 %% this file). Like the real one (2.1.354) it prints nothing of its own accord:
 %% it answers an `initialize` control request, and prints its turn lines at
-%% each user message, its answered lines at each answer it gets, and its next
+%% each user message (its steered lines at one with a uuid, its takenBack lines at a
+%% request to drop one), its answered lines at each answer it gets, and its next
 %% status at each `mcp_status` request. Records argv.txt, env.txt, mcp.txt, pid.txt
 %% and stdin.txt in its directory.
 
@@ -22,7 +23,7 @@ main(Args) ->
     print(maps:get(<<"boot">>, Script)),
     case maps:get(<<"exit">>, Script) of
         null ->
-            loop(filename:join(Dir, "stdin.txt"), Script);
+            loop(filename:join(Dir, "stdin.txt"), Script#{ids => []});
         Code ->
             %% init:stop flushes stdout; halt may not.
             init:stop(Code),
@@ -43,6 +44,19 @@ answer_status(#{<<"request_id">> := Id, <<"request">> := #{<<"subtype">> := <<"m
               #{<<"mcpStatus">> := [Next | Later]} = Script) ->
     respond(Next#{<<"request_id">> => Id}),
     Script#{<<"mcpStatus">> := Later};
+answer_status(#{<<"type">> := <<"user">>, <<"uuid">> := Id},
+              #{<<"steered">> := [Next | Later], ids := Before} = Script) ->
+    Ids = Before ++ [Id],
+    print(named(Next, Ids)),
+    Script#{<<"steered">> := Later, ids := Ids};
+answer_status(#{<<"request">> := #{<<"subtype">> := <<"cancel_async_message">>}},
+              #{<<"takenBack">> := Lines, ids := Ids} = Script) ->
+    print(named(Lines, Ids)),
+    Script;
+answer_status(#{<<"type">> := <<"control_response">>},
+              #{<<"answered">> := Lines, ids := Ids} = Script) ->
+    print(named(Lines, Ids)),
+    Script;
 answer_status(Message, Script) ->
     answer(Message, Script),
     Script.
@@ -60,10 +74,15 @@ answer(#{<<"type">> := <<"control_request">>, <<"request_id">> := Id,
     end;
 answer(#{<<"type">> := <<"user">>}, Script) ->
     print(maps:get(<<"turn">>, Script));
-answer(#{<<"type">> := <<"control_response">>}, Script) ->
-    print(maps:get(<<"answered">>, Script));
 answer(_, _) ->
     ok.
+
+%% `%1%` in a line is the uuid of the first message that had one, and so on.
+named(Lines, Ids) ->
+    Numbered = lists:enumerate(Ids),
+    [lists:foldl(fun({N, Id}, L) ->
+                     binary:replace(L, <<"%", (integer_to_binary(N))/binary, "%">>, Id, [global])
+                 end, Line, Numbered) || Line <- Lines].
 
 respond(Response) ->
     print([iolist_to_binary(json:encode(#{type => control_response, response => Response}))]).

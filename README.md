@@ -144,6 +144,62 @@ types and limits are from Claude's [Vision](https://platform.claude.com/docs/en/
 page, both read on 2026-12-28. It is tested against a stand-in for the CLI. No picture
 was sent to a real Claude.
 
+## A message while the agent works
+
+`steer:` gives the agent a message during its turn. It reads the message between two tool calls
+and goes on with both.
+
+```beamtalk
+backend canSteer                                   // true while a turn runs, if the CLI can do it
+id := (backend steer: "Only the tests, please.") unwrap
+backend takeBack: id                               // as long as it is unread
+```
+
+`steer:pictures:` sends [pictures](#pictures-with-a-question) with it.
+
+- **When it is read:** as soon as the tool calls that run now have ended. A long command isn't cut
+  short. While the agent only writes text, it reads the message after its answer.
+- **Events:** `"message_read"` or `"message_taken_back"`, each with the `"message_id"` that `steer:`
+  answered. An event comes from a `streamStep`, so go on calling that.
+- **The turn ends when nothing is unread.** If Claude Code ends its turn first, it starts another
+  one for the message by itself. Here that is one turn: `streamStep` answers its end once, with
+  the last result. There are then several `"result"` events, `usage` is their sum, and a
+  failure of an earlier part is only in its event.
+- **An error of these kinds means that nothing was sent**, so you can send the text in another way:
+
+| Kind | What to do |
+|---|---|
+| `no_turn` | the turn has ended: send it with `startTurn:prompt:title:` |
+| `unsupported` | this CLI, or this backend, can't do it: wait for the end of the turn |
+| `not_running` | there is no CLI, or it has ended |
+| `invalid_picture` | see [Pictures with a question](#pictures-with-a-question) |
+
+- **A timeout of the call to the actor says nothing.** The message may have been sent, so don't send
+  it again. `unreadMessages` tells.
+- **After a stop or an exit of the CLI,** `unreadMessages` has the ids of those that were not read.
+  They are lost to the agent, also when the session is resumed, so send them again. Remember the texts
+  yourself. Two things can happen at a stop:
+  - It can still give a `"message_read"` or a `"message_taken_back"`, for what happened just before.
+  - It can come in the moment in which the agent begins to read a message, before the CLI has said so.
+    That message is then in the list, and in the resumed session, too.
+- **After a turn that ended because the agent asked the user something** (`AskUserQuestion`), the CLI
+  goes on running and still reads them. Don't send them again unless you stop it first.
+- **`takeBack:` returns at once.** Which of the two became of the message is the event. For one that
+  was read already it is an error of kind `unknown_message`.
+- **It answers no permission question**, whatever it says. A question stays open until you answer it,
+  and the message is read after that.
+- **A command of Claude Code** (`/compact`) isn't read during a turn, but runs after it.
+- **Don't send it from inside the `onEvent` block**, which runs in the backend's own process.
+
+**`CodexClient` can't do this:** `canSteer` is false and `steer:` answers `unsupported`. Codex
+documents `turn/steer`, but not how one learns that the message was read.
+
+Claude's documentation has [when a message is read](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode)
+and that a `result` lists the messages it answers. How the CLI says that it has read one
+(`command_lifecycle`) isn't documented, and taking one back is only in the published types of the
+Agent SDK (0.3.358). So `steer:` is refused unless the CLI announces the first. `scripts/check_claude_steering.py` checks all of it with the real
+CLI (2.1.358) and a stand-in for the model, without an account. Run it after an update of Claude Code.
+
 ## What an agent may do
 
 ### Claude
@@ -579,6 +635,9 @@ Unit tests run everywhere. Integration tests need the real CLIs and skip
 without them: `codex` for `CodexClientIntegrationTest`, `claude` for
 `ClaudeBackendIntegrationTest` (its `testStartTurn` also needs
 `ANTHROPIC_API_KEY`).
+
+`scripts/check_claude_steering.py` runs the real `claude` to see how it takes a message during a
+turn, and needs no account. `scripts/try_claude_steering.py` does the same with yours.
 
 `scripts/check_codex_policy.py` runs the real `codex` against hostile settings
 and workspaces, and needs no account. Run it after an update of Codex.
