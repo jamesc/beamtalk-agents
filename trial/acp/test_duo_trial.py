@@ -75,6 +75,14 @@ class DuoTrial(unittest.TestCase):
             self.assertRegex(out.stdout, r"start your own `duo acp` there \(\S+/%s, " % expected)
             self.assertIn("Found (glab): ", out.stdout)
 
+    def test_a_glab_that_cannot_start(self):
+        path = self.programs("10.11.0")
+        with open(os.path.join(path.split(":")[0], "glab"), "w") as f:
+            f.write("#!/no/such/shell\n")
+        out, _ = self.run_trial("no\n", PATH=path)
+        self.assertIn("Found (duo): ", out.stdout)
+        self.assertNotIn("Traceback", out.stderr)
+
     def test_none_is_new_enough(self):
         for duo, glab in (("9.16.0", None), ("10.4.9", "9.0.0"), (None, None)):
             out, _ = self.run_trial("yes\n", PATH=self.programs(duo, glab))

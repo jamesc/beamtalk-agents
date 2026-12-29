@@ -55,7 +55,7 @@ typed Actor subclass: AcpClient
     opened := Subprocess open: command args: args env: env dir: dir
     opened isError ifTrue: [^Result error: opened error message]
     self.proc := opened unwrap
-    self
+    answer := self
       request: "initialize"
       params: #{
         "protocolVersion" => 1,
@@ -64,6 +64,8 @@ typed Actor subclass: AcpClient
           "terminal" => false
         }
       }
+    answer isError ifTrue: [self.proc close]
+    answer
 
   newSession: cwd :: String -> Result(Dictionary, String) =>
     answer := self request: "session/new" params: #{"cwd" => cwd, "mcpServers" => #()}

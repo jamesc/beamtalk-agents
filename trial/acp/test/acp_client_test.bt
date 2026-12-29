@@ -44,6 +44,19 @@ TestCase subclass: AcpClientTest
     self assert: (self has: "made.txt")
     client close
 
+  /// An agent that refuses the handshake is ended, so it never gets to its last command.
+  testARefusedHandshakeEndsTheAgent =>
+    refusal := Json generate: #{"id" => 1, "error" => #{"code" => -32603, "message" => "no"}}
+    script := "read a; echo ""$REFUSAL""; sleep 1; touch still-there"
+    opened := AcpClient spawn
+      open: "sh"
+      args: #("-c", script)
+      env: #{"REFUSAL" => refusal}
+      dir: self.dir
+    self assert: opened isError
+    Timer sleep: 2000
+    self deny: (self has: "still-there")
+
   testTheRuleAnswers =>
     client := self session
     turn := (AcpClient

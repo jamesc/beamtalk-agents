@@ -438,8 +438,12 @@ def programs():
     """The `duo` on the PATH and the one glab keeps for `glab duo cli`: [(where from, path)]."""
     found = [("duo", shutil.which("duo"))]
     if shutil.which("glab"):
-        kept = subprocess.run(["glab", "config", "get", "duo_cli_binary_path"], stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True).stdout.strip()
+        try:
+            kept = subprocess.run(["glab", "config", "get", "duo_cli_binary_path"], stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True,
+                                  timeout=30).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            kept = ""
         found.append(("glab", shutil.which(kept) if kept else None))
     return [(where, os.path.abspath(path)) for where, path in found if path]
 

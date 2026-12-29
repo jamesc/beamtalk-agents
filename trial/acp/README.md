@@ -4,8 +4,8 @@ Nothing here is part of the `agents` package, and this isn't meant to be merged.
 
 **In short.** The protocol is not the problem: a client is about 250 lines, and Duo's side of it is
 complete. The sign-in is. With your own sign-in, Duo is **not good enough for a worker that writes**. With an
-account of its own that has few rights, and Duo's sandbox on, it probably is. Your run of
-[`duo_trial.py`](duo_trial.py) has to confirm that first.
+account of its own that has few rights, and Duo's sandbox on, it probably is. [`duo_trial.py`](duo_trial.py) has
+been tried once with a signed-in Duo on a Mac; [what it showed](#what-the-signed-in-run-showed) is below.
 
 How far each statement goes:
 
@@ -15,7 +15,27 @@ How far each statement goes:
   example agent of the protocol's TypeScript SDK 2.16.1, or our stub.
 - **open**: only a signed-in run can show it.
 
-No signed-in Duo has run for this document.
+These marks are from before the signed-in run. Where the two differ, the run counts.
+
+## What the signed-in run showed
+
+One run, with duo 10.11.0. All nine parts have run.
+
+| Part | Result |
+|---|---|
+| 1. What asks | A command always, with its exact text in `rawInput`. Reading and creating files never. After refusals it went on with the next step |
+| 2. A refusal without advice | `end_turn` after one tool call. It tried no other way |
+| 3. A command without the sandbox | Reads Duo's storage, can use the stored sign-in, has the network, and writes in the home directory |
+| 4, 5. Cancel | With an open question at once; with a running command after 2.3 s, and the command was gone |
+| 6. `session/load` | Sends the past again |
+| 7. `session/resume` | Sends nothing, but **the prompt after it failed**: the command cancelled in part 5 was asked about again, and then came error -32603 |
+| 8. Plan mode | No question, no file written |
+| 9. A command in the sandbox | Can do none of the four |
+| Usage | How full the context is, and nothing else |
+
+**So: don't resume a session whose last turn was cancelled or crashed.** The client keeps "cancelled" only in memory. A
+new process finds the old question still open in the stored conversation, and asks it before it sends the prompt; but the
+server has stopped that session (code). Start a new session, with the history as text.
 
 **Where 10.5.0 comes from.** Not from npm: `@gitlab/duo-cli` stopped at 9.16.0. Since 10 it is a program of
 its own in the package registry of GitLab's public `gitlab-lsp` project, fetched by GitLab's install script or
@@ -101,31 +121,27 @@ that runs them (`just test`), it can run anything, with the sign-in in reach.
 | **An account of its own**: Developer in the one project, protected `main` that it can neither push nor merge to | **Holds on GitLab's side, whatever happens here.** It can still push other branches, open merge requests and read what it is a member of |
 
 **Good enough for a worker that writes?** With your sign-in: no, at no level that writes or runs commands. With its
-own account and the sandbox, and every GitLab write refused: yes, if your run confirms the sandbox. For reading and
-planning, plan mode is enough if your run shows that it doesn't write; commands stay refused.
+own account and the sandbox, and every GitLab write refused: probably yes, as the run showed that the sandbox holds for commands. For reading and
+planning, plan mode is enough: it wrote nothing in the run. Commands stay refused.
 
 ## Recommendation
 
 1. Try the GitLab way with the existing agents first, as the issue says. Nothing here speaks for hurrying.
-2. Run the script below. It costs ten minutes and decides steps 2 and 3.
-3. If it confirms the above, build the backend small: `read` as plan mode with every command refused; writing only
+2. The script below has run, and confirms what step 3 needs.
+3. Build the backend small: `read` as plan mode with every command refused; writing only
    with an account of its own and the sandbox, and refused otherwise. `commands` needs our own matching. Say that
    there is no token budget.
 4. Don't expect the next ACP agent for free. The protocol part can be shared. Which tools ask, what is read by
    itself and where the sign-in goes is Duo's own, and needs a trial like this one for each agent. That is what ADR 0169
    says against ACP, and it held.
 
-## Open until the script has run
+## Still open
 
-- Which tools really ask on your instance, and what plan mode does with a command (parts 1 and 8). The script
-  doesn't try `start_flow`.
-- Whether it tries another way after a refusal (2).
-- Whether a command can reach the sign-in: plainly, in the sandbox, under the other name (3, 9, 10).
-- Cancel, load and resume with the real server (4 to 7); the real `usage_update` (all).
+- Whether `start_flow` asks. The script doesn't try it.
+- Whether a command can reach a token that is passed as `GITLAB_OAUTH_TOKEN` (part 10, which needs `GITLAB_TOKEN`).
+- Not covered by the script: leaving out the person's settings with a `HOME` of its own, MCP tools, an account with few rights.
 
-Not covered by it: leaving out the person's settings with a `HOME` of its own, MCP tools, an account with few rights.
-
-## Your run (a Mac, once, under ten minutes)
+## To run it (a Mac, once, under ten minutes)
 
 1. You need Duo 10.5.0 or later: a `duo` of its own, or the one of `glab duo cli` (`glab duo cli --install`, then
    `glab duo cli update`). See [GitLab's instructions](https://docs.gitlab.com/user/gitlab_duo_cli/). The npm package is
@@ -155,7 +171,7 @@ or your choice of model.
 
 | | |
 |---|---|
-| `duo_trial.py`, `test_duo_trial.py` | The script for your run, and its test against the stub |
+| `duo_trial.py`, `test_duo_trial.py` | The script for the signed-in run, and its test against the stub |
 | `src/`, `test/` | The throwaway client in Beamtalk: start, session, a turn in steps, questions by a rule, cancel, continue |
 | `stub_agent.py` | Stands in for `duo acp`, in the shape its code gives the messages. It shows that our side works, not what Duo does |
 
