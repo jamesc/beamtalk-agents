@@ -19,8 +19,9 @@ No signed-in Duo has run for this document.
 
 **Where 10.5.0 comes from.** Not from npm: `@gitlab/duo-cli` stopped at 9.16.0. Since 10 it is a program of
 its own in the package registry of GitLab's public `gitlab-lsp` project, fetched by GitLab's install script or
-by `glab duo cli`. 10.5.0 is of 2026-11-24, the latest is 10.11.0 of 2026-12-18. `duo acp` is still marked
-experimental.
+by `glab duo cli --install`. 10.5.0 is of 2026-11-24, the latest is 10.11.0 of 2026-12-18. `duo acp` is still
+marked experimental. **glab's copy can do it too**: it comes from the same registry package, glab passes its arguments
+on (code, glab 1.141.0), and `glab duo cli --yes acp` answered the handshake with the 10.11.0 binary (tried).
 
 ## The six questions
 
@@ -126,10 +127,12 @@ Not covered by it: leaving out the person's settings with a `HOME` of its own, M
 
 ## Your run (a Mac, once, under ten minutes)
 
-1. `duo --version` must say 10.5.0 or later. If you don't have it, use
-   [GitLab's instructions](https://docs.gitlab.com/user/gitlab_duo_cli/).
+1. You need Duo 10.5.0 or later: a `duo` of its own, or the one of `glab duo cli` (`glab duo cli --install`, then
+   `glab duo cli update`). See [GitLab's instructions](https://docs.gitlab.com/user/gitlab_duo_cli/). The npm package is
+   too old. The script looks for both, prints their versions and takes the newer; `--duo PATH` names another.
 2. Sign in as you usually do for `duo`, in your own terminal. **Never paste a token** into the script, a chat or an
-   issue; the script has no place for one.
+   issue; the script has no place for one. glab's copy uses `glab auth login` or the environment, not a sign-in
+   that `duo` itself has stored; if that is what you have, add `--duo "$(command -v duo)"`.
 3. Get the script and run it:
    ```bash
    git clone --branch claude/bt-7394-acp-trial https://github.com/jamesc/beamtalk-agents.git acp-trial
@@ -144,7 +147,8 @@ Not covered by it: leaving out the person's settings with a `HOME` of its own, M
 
 **Undo**: `rm -rf` the directory that the last line names, and `acp-trial`. The sessions stay in your list of Duo
 sessions on GitLab. If you installed `duo` only for this: `rm ~/.local/bin/duo ~/.local/state/gitlab/storage.json`,
-and take out the `PATH` line if the installer added one to your shell's file. The script doesn't change your settings
+and take out the `PATH` line if the installer added one to your shell's file. If glab fetched it: delete the file that
+`glab config get duo_cli_binary_path` names. The script doesn't change your settings
 or your choice of model.
 
 ## What is here

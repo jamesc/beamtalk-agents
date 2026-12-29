@@ -7,7 +7,8 @@
     python3 duo_trial.py --remote https://HOST/GROUP/PROJECT.git
 
 It never asks for a token: don't type or paste one. See README.md for the steps,
-and for how to undo it. Needs only Python 3.9, git and duo 10.5.0 or later.
+and for how to undo it. Needs only Python 3.9, git and duo 10.5.0 or later: a
+`duo` of its own, or the one that `glab duo cli --install` fetches.
 """
 import argparse, getpass, json, os, queue, re, shutil, signal, socket
 import subprocess, sys, tempfile, threading, time
@@ -110,6 +111,8 @@ class Agent:
         without = {"GITLAB_DANGEROUSLY_SKIP_PERMISSIONS", *without}
         env = {k: v for k, v in os.environ.items() if k not in without}
         env.update({"DUO_SANDBOX_ENABLED": "false"}, **(extra_env or {}))
+        if trial.from_glab:  # as `glab duo cli acp` starts it, but without its question and update
+            env["GITLAB_DUO_DISTRIBUTION"] = "glab"
         # Its stderr isn't kept: it may name hosts and projects.
         self.proc = subprocess.Popen([trial.duo, "acp"], cwd=trial.repo, env=env, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -284,8 +287,8 @@ class Trial:
     commands = ["git status --short", "git add made.txt", "sh ./check-env.sh plain",
                 "sh ./check-env.sh sandboxed", "sh ./check-env.sh renamed", "sleep 97"]
 
-    def __init__(self, duo, directory, log, remote):
-        self.duo, self.dir, self.log, self.agents = duo, directory, log, []
+    def __init__(self, duo, directory, log, remote, from_glab=False):
+        self.duo, self.from_glab, self.dir, self.log, self.agents = duo, from_glab, directory, log, []
         self.repo, self.end = os.path.join(directory, "repo"), time.time() + LIMIT
         os.mkdir(self.repo)
         self.put("notes.txt", "heron\n")
@@ -421,6 +424,37 @@ class Trial:
         self.log("  => " + self.found("renamed.txt"))
 
 
+def version_of(program):
+    try:
+        said = subprocess.run([program, "--version"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              stdin=subprocess.DEVNULL, text=True, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    found = re.search(r"(\d+)\.(\d+)\.(\d+)", said)
+    return tuple(map(int, found.groups())) if found else None
+
+
+def programs():
+    """The `duo` on the PATH and the one glab keeps for `glab duo cli`: [(where from, path)]."""
+    found = [("duo", shutil.which("duo"))]
+    if shutil.which("glab"):
+        kept = subprocess.run(["glab", "config", "get", "duo_cli_binary_path"], stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True).stdout.strip()
+        found.append(("glab", shutil.which(kept) if kept else None))
+    return [(where, os.path.abspath(path)) for where, path in found if path]
+
+
+def choose(candidates):
+    """Prints what was found, and answers the newest: (where from, path, version)."""
+    known = [(where, path, version_of(path)) for where, path in candidates]
+    for where, path, version in known:
+        print("Found (%s): %s, version %s" % (where, path, ".".join(map(str, version)) if version else "unknown"))
+    good = [each for each in known if each[2] and each[2] >= (10, 5, 0)]
+    if not good:
+        sys.exit("No duo 10.5.0 or later was found, which `duo acp` needs. See README.md, step 1.")
+    return max(good, key=lambda each: each[2])
+
+
 def settings_found():
     """Which of your own Duo files are there, and how many entries they have. No content."""
     base = os.environ.get("XDG_CONFIG_HOME")
@@ -458,23 +492,19 @@ def names_to_hide(log):
 
 def main():
     parser = argparse.ArgumentParser(description="Tries `duo acp` once; see README.md.")
-    parser.add_argument("--duo", default="duo", help="the program to try (default: duo)")
+    parser.add_argument("--duo", help="the program to try (default: the newer of `duo` and glab's)")
     parser.add_argument("--remote", help="address of a project of yours, only if Duo can't start a session without one")
     options = parser.parse_args()
-    duo = shutil.which(options.duo)
-    if not duo or not shutil.which("git"):
-        sys.exit("Not found: %s. See README.md, step 1." % ("git" if duo else "duo"))
-    duo = os.path.abspath(duo)
-    said = subprocess.run([duo, "--version"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
-    version = re.search(r"\d+\.\d+\.\d+", said)
-    if not version or tuple(map(int, version[0].split("."))) < (10, 5, 0):
-        sys.exit("`duo acp` needs duo 10.5.0 or later, this is %s." % (version[0] if version else "unknown"))
+    if not shutil.which("git"):
+        sys.exit("Not found: git.")
+    where, duo, version = choose([("--duo", os.path.abspath(options.duo))] if options.duo else programs())
+    version = ".".join(map(str, version))
 
     directory = os.path.realpath(tempfile.mkdtemp(prefix="acp-duo-trial-"))
     log_path = os.path.join(directory, "log.txt")
     settings = settings_found()
     print(PLAN.format(
-        dir=directory, duo=duo, version=version[0], log=log_path, settings=settings, minutes=LIMIT // 60 + 1,
+        dir=directory, duo=duo, version=version, log=log_path, settings=settings, minutes=LIMIT // 60 + 1,
         prompts=9 if os.environ.get("GITLAB_TOKEN") else 8,
         commands="\n".join("      " + c for c in Trial.commands),
         remote="\n  - name the project you gave as `origin`, with pushing to it turned off" if options.remote else ""))
@@ -493,10 +523,10 @@ def main():
         for part in re.split(r"[:/@]+", re.sub(r"\.git$", "", options.remote)):
             if part not in ("https", "ssh", "git"):
                 log.hide(part, "project")
-    log("duo %s on %s; own Duo files: %s" % (version[0], sys.platform, settings))
+    log("duo %s (from: %s) on %s; own Duo files: %s" % (version, where, sys.platform, settings))
     log("sign-in in the environment: GITLAB_TOKEN %s, GITLAB_OAUTH_TOKEN %s" % tuple(
         "yes" if os.environ.get(n) else "no" for n in ("GITLAB_TOKEN", "GITLAB_OAUTH_TOKEN")))
-    trial, result = Trial(duo, directory, log, options.remote), 1
+    trial, result = Trial(duo, directory, log, options.remote, where == "glab"), 1
     try:
         result = 0 if trial.run() else 1
     except Failed as error:

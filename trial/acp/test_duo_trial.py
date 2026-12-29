@@ -18,8 +18,9 @@ class DuoTrial(unittest.TestCase):
         self.addCleanup(shutil.rmtree, state)
         full = {**os.environ, "STUB_STATE": state, "GITLAB_TOKEN": TOKEN, "TMPDIR": state,
                 "GITLAB_URL": "https://git.acme.test", **env}
-        out = subprocess.run([sys.executable, os.path.join(HERE, "duo_trial.py"), "--duo",
-                              os.path.join(HERE, "stub_agent.py"), *args], input=answer, env=full,
+        if "PATH" not in env:
+            args = ("--duo", os.path.join(HERE, "stub_agent.py"), *args)
+        out = subprocess.run([sys.executable, os.path.join(HERE, "duo_trial.py"), *args], input=answer, env=full,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60)
         logs = [os.path.join(state, d, "log.txt") for d in os.listdir(state) if d.startswith("acp-duo-trial-")]
         if not logs:
@@ -49,6 +50,35 @@ class DuoTrial(unittest.TestCase):
         out, log = self.run_trial("yes\n", STUB_SIGNED_OUT="1")
         self.assertEqual(out.returncode, 1)
         self.assertIn("Stopped: error -32000, about: authentication", log)
+
+    def programs(self, duo=None, glab=None):
+        """A PATH with a `duo` of that version, and a `glab` that keeps one of that version."""
+        place = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, place)
+
+        def program(name, text):
+            with open(os.path.join(place, name), "w") as f:
+                f.write("#!/bin/sh\n" + text)
+            os.chmod(f.name, 0o755)
+            return f.name
+
+        if duo:
+            program("duo", "echo %s" % duo)
+        kept = program("kept", "echo %s" % glab) if glab else ""
+        program("glab", "echo '%s'" % kept)
+        os.symlink(shutil.which("git"), os.path.join(place, "git"))
+        return place + ":/bin"
+
+    def test_the_newer_of_duo_and_glabs(self):
+        for duo, glab, expected in (("9.16.0", "10.11.0", "kept"), ("10.12.0", "10.5.0", "duo"), (None, "10.5.0", "kept")):
+            out, _ = self.run_trial("no\n", PATH=self.programs(duo, glab))
+            self.assertRegex(out.stdout, r"start your own `duo acp` there \(\S+/%s, " % expected)
+            self.assertIn("Found (glab): ", out.stdout)
+
+    def test_none_is_new_enough(self):
+        for duo, glab in (("9.16.0", None), ("10.4.9", "9.0.0"), (None, None)):
+            out, _ = self.run_trial("yes\n", PATH=self.programs(duo, glab))
+            self.assertIn("No duo 10.5.0 or later", out.stderr)
 
     def test_masking(self):
         with tempfile.NamedTemporaryFile() as f, contextlib.redirect_stdout(io.StringIO()):
