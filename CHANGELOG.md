@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0
+## Unreleased
 
 ### Added
 
@@ -11,6 +11,11 @@
   says what it needs, and `scripts/check_duo.py` checks that with your own `duo` (BT-7394).
 - `BackendRegistry standard` has `duo` as a third type. If you registered your own under that
   name, it still replaces the built-in one.
+
+## 0.5.0
+
+### Added
+
 - A message while the agent works: `steer:` and `steer:pictures:` of `ClaudeBackend` give it to
   the turn that runs, and answer its id. The events `message_read` and `message_taken_back` say
   what became of it. `takeBack:` takes an unread one back, `unreadMessages` has those that were
