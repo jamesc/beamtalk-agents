@@ -612,7 +612,8 @@ backend := DuoBackend start: "/work/project" config: #{"command" => "glab duo cl
 - **Duo's plan mode.** GitLab gives it no tool then that writes files. A GitLab before 19.2 still
   offers one that runs git, `push` included, but Duo asks before it uses that.
 - **Every question is refused**, with an event `permission_denied`. What an administrator's
-  settings allow without a question isn't asked, though.
+  settings allow without a question isn't asked, though. In the trial with a signed-in Duo it
+  asked nothing in the plan mode, so the refusal is only tested against the stand-in.
 - **Duo's sandbox** is on. By itself it would still let a command write in the project and in the
   temporary directory.
 - It gets no MCP servers and no web search.
@@ -655,9 +656,12 @@ the same session, one can go on. After 30 days without a turn it can't go on.
 **Tokens.** Duo doesn't say how many it used. `usage` is empty, and not 0, so a limit on
 tokens can't hold it. The time for a turn can.
 
-This was tested against a stand-in for Duo, and `duo acp` was tried once with a signed-in Duo.
-`python3 scripts/check_duo.py` checks what it relies on with your own `duo`, in
-less than ten minutes: run it before the first use, and after an update of Duo.
+The backend was tested against a stand-in for Duo. `python3 scripts/check_duo.py` checks what it
+relies on with your own `duo`, in less than ten minutes: run it before the first use, and after an
+update of Duo. It was run once with duo 10.11.0 on a Mac, signed in, and all was as needed: the
+plan mode wrote no file, a cancelled turn ended about a second after the cancel, and a new process
+remembered the session. It did so after the cancel too, but one try is no reason to resume such a
+session, so the backend still refuses that.
 
 ## Token usage
 

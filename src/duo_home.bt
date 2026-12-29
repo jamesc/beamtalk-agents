@@ -3,9 +3,10 @@
 
 /// DuoHome — what `DuoBackend` keeps on disk, in a directory that only its owner can read:
 ///
-/// - `config-<uuid>`: a configuration directory for one session, with nothing in it that
+/// - `config-<process>-<uuid>`: a configuration directory for one session, with nothing in it that
 ///   gives Duo more rights (its own has hooks, MCP servers, plugins and permissions).
-///   It is removed with the session; one that a killed node left goes after a week.
+///   It is removed with the session. One that a killed node left goes after a week: the name
+///   has the process id of the node, and as long as that runs, the directory stays.
 /// - `ended/<hash>`: a note for each session whose last turn ended as it should. Only such a
 ///   session can be resumed, so a missing one is never a risk. It goes after 30 days.
 ///
@@ -27,7 +28,7 @@ internal typed Object subclass: DuoHome
 
   /// Makes a configuration directory and answers its path, the `XDG_CONFIG_HOME` for Duo.
   class newConfigIn: root :: String -> Result(String, Exception) =>
-    config := "{root}/config-{Uuid v4 asString}"
+    config := "{root}/config-{System pid}-{Uuid v4 asString}"
     made := Result tryDo: [
       self prepare: root
       // Best effort: what is left over must not fail this session.
@@ -82,8 +83,23 @@ internal typed Object subclass: DuoHome
       and: [(File delete: (self markFor: sessionId in: root)) isOk]
 
   class sweep: root :: String -> Nil =>
-    self sweep: root olderThan: 7 * 86400 if: [:name | name startsWith: "config-"]
-    self sweep: "{root}/ended" olderThan: 30 * 86400 if: [:_ | true]
+    self
+      sweep: root
+      olderThan: 7 * 86400
+      if: [:name | (name startsWith: "config-") and: [(self isInUse: name) not]]
+    self
+      sweep: "{root}/ended"
+      olderThan: 30 * 86400
+      if: [:_ | true]
+
+  /// Does the node still run that made the configuration directory `name`? Its session can be
+  /// open, however old the directory is. Yes if it can't be told. A node in another container
+  /// can't be seen from here, so don't share the directory between containers.
+  class isInUse: name :: String -> Boolean =>
+    pid := (name splitOn: "-") at: 2
+    (pid matchesRegex: "^[0-9]+$") ifFalse: [^false]
+    said := (Erlang os) cmd: "kill -0 {pid} 2>/dev/null || echo gone"
+    ("{said}" includesSubstring: "gone") not
 
   class sweep: dir :: String
       olderThan: seconds :: Integer

@@ -181,7 +181,9 @@ typed Actor subclass: ClaudeBackend
       #withDenialsRedacted:, #handleControl:, #handlePermissionAsk:requestId:,
       #ask:tool:toolUseId:input:reason:, #startTurn:prompt:pictures:title:, #sendTurn:title:,
       #allowPermission:, #denyPermission:message:, #answer:with:, #steer:, #steer:pictures:,
-      #handleResult:, #endTurn:, #noteLifecycle:, #noteTakenBack:, #handOver:, #settledIn:
+      #handleResult:, #endTurn:, #noteLifecycle:, #noteTakenBack:, #handOver:, #settledIn:,
+      #noteAnswered:, #startFailed:, #resultError:, #turnCompleted:, #turnFailed:subtype:,
+      #withReadOnlyMark:tool:, #noteUsage:from:
     )
 
   /// Spawns a new ClaudeBackend actor bound to the given workspace directory.

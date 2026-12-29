@@ -94,7 +94,7 @@ typed Actor subclass: DuoBackend
       #startSession, #startTurn:prompt:title:, #startTurn:prompt:pictures:title:, #streamStep,
       #send:params:, #write:, #request:params:, #handle:, #note:, #say:in:, #answerQuestion:,
       #refuse:, #emitEvent:, #ended:, #resultOf:, #promptFor:, #secrets, #sessionResult,
-      #emitDenied:toolUseId:input:
+      #emitDenied:toolUseId:input:, #decode:, #isAnswer:to:
     )
 
   /// The oldest version of Duo that this was checked with.

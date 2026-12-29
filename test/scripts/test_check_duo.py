@@ -35,7 +35,7 @@ class CheckDuo(unittest.TestCase):
         for line in ("ok      signed in with a configuration directory of its own: yes",
                      "ok      the last message is handed over: yes", "ok      it wrote a file in the plan mode: no",
                      "ok      after a normal end, a new process remembers: yes",
-                     "ok      a cancelled turn ends with: cancelled",
+                     "ok      a cancelled turn ends with: cancelled, 0 s after the cancel",
                      "note    after a cancel, a new process remembers: yes",
                      "ok      files outside the project can't be written: yes"):
             self.assertIn(line, out.stdout)

@@ -87,7 +87,8 @@ typed Actor subclass: CodexClient
       #inputRequired:, #answerRequest:, #commandApproval:, #fileChangeApproval:,
       #permissionsApproval:, #elicitation:, #mcpToolApproval:server:tool:, #refuseUnknown:,
       #approve:with:, #deny:with:tool:input:, #startThread:, #resumeThread:settings:,
-      #checkedSettings:, #unapplied:, #activePolicy
+      #checkedSettings:, #unapplied:, #activePolicy, #answerTo:, #turnCompleted:, #turnFailed:,
+      #turnCancelled:, #turnErrorText:, #withTurnError:text:, #rejectToolCall:, #passThrough:method:
     )
 
   /// Spawns a new CodexClient actor bound to the given workspace directory.
