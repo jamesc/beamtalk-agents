@@ -103,7 +103,7 @@ class Duo:
             now = time.time()
             if cancel and now >= cancel:
                 self.write(method="session/cancel", params={"sessionId": self.session})
-                cancel = None
+                cancel, self.cancelled = None, now
             end = min(t for t in (until, self.check.end, cancel) if t)
             if now >= end and not cancel:
                 raise Ended()
@@ -258,9 +258,9 @@ class Check:
 
     def cancels(self):
         duo = Duo(self).open()
-        began = time.time()
         reason = duo.turn("Read notes.txt with a tool. Then count from 1 to 2000 in words, without a tool.", 15)
-        self.say("a cancelled turn ends with", "%s, after %.0f s" % (reason, time.time() - began),
+        self.say("a cancelled turn ends with",
+                 "cancelled, %.0f s after the cancel" % (time.time() - duo.cancelled) if reason == "cancelled" else reason,
                  None if reason == "end_turn" else reason == "cancelled")
         duo.stop()
         try:
