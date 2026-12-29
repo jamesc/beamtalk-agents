@@ -252,14 +252,36 @@ TestCase subclass: ClaudeSteerTest
         read := (backend steer: "One") unwrap
         unread := (backend steer: "Two") unwrap
         // The CLI has said that it read the first one, and no `streamStep` has seen that.
-        tries := 0
-        [tries < 100 and: [(self steeringIn: dir) size < 2]] whileTrue: [
-          Erlang timer sleep: 50
-          tries := tries + 1
-        ]
+        self wait: [(self steeringIn: dir) size =:= 2]
         backend stopProcess
         self assert: backend unreadMessages equals: #(unread)
         self assert: (self steeringEventsIn: seen) equals: #(ClaudeBackend readEvent: read)
+      ]
+
+  testStoppingEndsTheCliWhateverOnEventDoes =>
+    dir := (File absolutePath: "target/bt-test-tmp/steer-{Uuid v4}") unwrap
+    command := FakeClaude
+      in: dir
+      script: #{#turn => #(self init), #steered => #(#(self queued: 1, self started: 1))}
+    backend := ClaudeBackend
+      start: dir
+      config: #{"command" => command}
+      onEvent: [:event |
+        ((event at: "raw") at: "type") =:= "message_read" ifTrue: [Exception signal: "no"]
+      ]
+    [
+      self assert: backend startSession isOk
+      self assert: (backend startTurn: "" prompt: "p" title: "T") isOk
+      self pump: backend until: [backend canSteer]
+      (backend steer: "One") unwrap
+      self wait: [(self steeringIn: dir) size =:= 1]
+      backend stopProcess
+      self assert: backend unreadMessages equals: #()
+      self assert: (backend steer: "Two") error kind equals: "not_running"
+    ]
+      ensure: [
+        backend stop
+        File deleteAll: dir
       ]
 
   testAFailureHasNoTextOfTheAnswerBeforeIt =>
@@ -297,6 +319,7 @@ TestCase subclass: ClaudeSteerTest
         self assert: backend openPermissionRequests equals: #("r1")
         self assert: (self sentIn: dir of: "control_response") equals: #()
         self assert: (backend denyPermission: "r1" message: "No.") isOk
+        self wait: [(self sentIn: dir of: "control_response") size =:= 1]
         self assert: (self sentIn: dir of: "control_response") size equals: 1
       ]
 
@@ -412,6 +435,14 @@ TestCase subclass: ClaudeSteerTest
       steps := steps + 1
     ]
     self assert: condition value
+
+  /// The fake writes down what it gets when it gets to it.
+  wait: condition =>
+    tries := 0
+    [condition value or: [tries >= 100]] whileFalse: [
+      Erlang timer sleep: 50
+      tries := tries + 1
+    ]
 
   outcomeOf: backend =>
     outcome := nil

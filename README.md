@@ -178,7 +178,8 @@ backend takeBack: id                               // as long as it is unread
   it again. `unreadMessages` tells.
 - **After a stop or an exit of the CLI,** `unreadMessages` has the ids of those that were not read.
   They are lost to the agent, also when the session is resumed, so send them again. Remember the texts
-  yourself. In the moment in which the agent begins to read one, a stop can come before the CLI has
+  yourself. Stopping can still
+  give a `"message_read"`, for one that was read just before. In the moment in which the agent begins to read one, a stop can come before the CLI has
   said so. That one is then in the list, and in the resumed session, too.
 - **After a turn that ended because the agent asked the user something** (`AskUserQuestion`), the CLI
   goes on running and still reads them. Don't send them again unless you stop it first.

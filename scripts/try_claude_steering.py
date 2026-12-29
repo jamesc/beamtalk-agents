@@ -51,8 +51,11 @@ class Session:
     """One `claude`, and what it printed."""
 
     all = []
+    stopping = False
 
     def __init__(self, name, directory, resume=None):
+        if Session.stopping:
+            raise InterruptedError
         self.name, self.directory = name, directory
         self.messages, self.lines, self.names = [], [], {}
         self.began, self.changed = time.time(), threading.Condition()
@@ -271,8 +274,15 @@ def main():
     if shutil.which("claude") is None:
         sys.exit("There is no `claude` on the PATH.")
     print(WHAT.format(commands="\n".join(f"    {each}" for each in ALLOWED)))
-    if input('Type "yes" to go on: ').strip().lower() != "yes":
+    try:
+        agreed = input('Type "yes" to go on: ').strip().lower() == "yes"
+    except (KeyboardInterrupt, EOFError):
+        agreed = False
+    if not agreed:
         sys.exit("Nothing was started.")
+    # A closed terminal ends it as Ctrl+C does.
+    for each in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(each, signal.default_int_handler)
     sessions = []
     stopped = False
     with tempfile.TemporaryDirectory(prefix="claude-steering-", ignore_cleanup_errors=True) as directory:
@@ -283,7 +293,10 @@ def main():
             for thread in threads:
                 thread.join()
         except KeyboardInterrupt:
-            stopped = True
+            stopped = Session.stopping = True
+            for each in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+                signal.signal(each, signal.SIG_IGN)
+            time.sleep(0.2)  # One that was just being started is in the list by then.
             for session in list(Session.all):
                 session.end()
     if stopped:
