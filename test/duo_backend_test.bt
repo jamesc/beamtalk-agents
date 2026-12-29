@@ -249,7 +249,7 @@ TestCase subclass: DuoBackendTest
     dir := self dirFor: "note"
     File deleteAll: dir
     name := File fileName: (DuoHome markFor: "s" in: dir)
-    self assert: (name matchesRegex: "^[0-9A-F]\{64}$")
+    self assert: (name matchesRegex: "^[0-9a-f]\{64}$")
     note := (DuoHome noteEnded: "s" in: dir) unwrap
     self assert: (DuoHome noteOf: "s" in: dir) equals: note
     self deny: (DuoHome claim: "s" note: "another" in: dir)
