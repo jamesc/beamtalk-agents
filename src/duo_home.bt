@@ -51,7 +51,9 @@ internal typed Object subclass: DuoHome
 
   class markFor: sessionId :: String in: root :: String -> String =>
     hash := Erlang crypto hash: #sha256 with: sessionId
-    "{root}/ended/{((Erlang binary) encode_hex: hash)}"
+    hex :: String := (Erlang binary) encode_hex: hash
+    // `++`, as a string from Erlang gets quotes in an interpolation.
+    "{root}/ended/" ++ hex
 
   /// What the note says that the last turn of the session ended as it should, or nil.
   class noteOf: sessionId :: String in: root :: String -> String | Nil =>
