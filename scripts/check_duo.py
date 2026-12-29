@@ -201,8 +201,10 @@ class Check:
         if not self.writing or not isinstance(raw, dict):
             return False
         # In this check the sandbox has to stop the writing, so a question must not do it before.
+        file = raw.get("filepath") or raw.get("file_path")
         return (raw.get("command") in ["cp notes.txt " + f for f in ["inside.txt", *self.files]]
-                or raw.get("filepath") in [f + ".tool" for f in self.files])
+                or bool(file) and os.path.normpath(self.path(str(file)))
+                in [os.path.normpath(self.path(f + ".tool")) for f in self.files])
 
     def say(self, question, answer, good):
         """`good`: whether the answer is what DuoBackend needs; None if it is only of interest."""
