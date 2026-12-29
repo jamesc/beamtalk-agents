@@ -561,6 +561,7 @@ TestCase subclass: DuoBackendTest
     backend := DuoBackend start: "." config: #{} onEvent: nil
     self assert: (DuoBackend conformsTo: #AgentBackend)
     self assert: (DuoBackend conformsTo: #SessionReporting)
+    self assert: (DuoBackend conformsTo: #Steerable)
     self deny: backend canSteer
     self assert: (backend steer: "x") error kind equals: "unsupported"
     self assert: (backend takeBack: "x") error kind equals: "unsupported"

@@ -11,6 +11,13 @@
   says what it needs, and `scripts/check_duo.py` checks that with your own `duo` (BT-7394).
 - `BackendRegistry standard` has `duo` as a third type. If you registered your own under that
   name, it still replaces the built-in one.
+- A message while the agent works: `steer:` and `steer:pictures:` of `ClaudeBackend` give it to
+  the turn that runs, and answer its id. The events `message_read` and `message_taken_back` say
+  what became of it. `takeBack:` takes an unread one back, `unreadMessages` has those that were
+  not read, and `canSteer` says whether it is possible now. The turn ends when no message is unread.
+  `CodexClient` answers `unsupported`. Without `steer:` nothing changes.
+- The protocol `Steerable` for these. `AgentBackend` is as it was.
+- The error kinds `no_turn` and `unknown_message`, and `unsupported` in `ClaudeError`.
 
 ### Changed
 

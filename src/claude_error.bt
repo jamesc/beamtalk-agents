@@ -66,6 +66,18 @@ typed AgentError subclass: ClaudeError
   class invalidPicture: detail :: String -> ClaudeError =>
     self new: #{#kind => "invalid_picture", #detail => detail}
 
+  /// No turn runs that a message could go to. Nothing was sent to the CLI.
+  class noTurn -> ClaudeError =>
+    self new: #{#kind => "no_turn", #detail => "no turn is running"}
+
+  /// No message with that id is unread (see `ClaudeBackend takeBack:`).
+  class unknownMessage -> ClaudeError =>
+    self new: #{#kind => "unknown_message", #detail => "no such message is unread"}
+
+  /// This CLI can't do it. Nothing was sent to it.
+  class unsupported: detail :: String -> ClaudeError =>
+    self new: #{#kind => "unsupported", #detail => detail}
+
   /// There is no CLI to ask: it was not started, or it has ended.
   class notRunning -> ClaudeError =>
     self new: #{#kind => "not_running", #detail => "the CLI is not running"}

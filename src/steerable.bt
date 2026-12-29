@@ -1,0 +1,11 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// Steerable — Protocol for a backend that says whether a message can go to a turn that runs.
+/// It isn't part of `AgentBackend`, so that other backends go on conforming to that. For what the
+/// messages do see `ClaudeBackend steer:`.
+Protocol define: Steerable
+  canSteer -> Boolean
+  steer: text :: String -> Result(String, AgentError)
+  takeBack: id :: String -> Result(Nil, AgentError)
+  unreadMessages -> List(String)
