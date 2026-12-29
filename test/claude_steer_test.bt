@@ -1,0 +1,420 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// A message to a turn that runs: read once, never lost, never sent twice, and no answer to a
+// permission question. The order of the lines is that of the real CLI, which
+// scripts/check_claude_steering.py checks.
+
+TestCase subclass: ClaudeSteerTest
+
+  testAMessageIsReadInTheTurnThatRuns =>
+    lines := #(
+      self queued: 1,
+      self started: 1,
+      self completed: 1,
+      self result: "both" answers: #(1)
+    )
+    self
+      steered: #(lines)
+      do: [:backend :seen :dir |
+        self assert: backend canSteer
+        id := (backend steer: "Only the tests, please.") unwrap
+        self assert: backend unreadMessages equals: #(id)
+        outcome := self outcomeOf: backend
+        self
+          assert: (self textOf: outcome)
+          equals: "both"
+        self
+          assert: backend unreadMessages
+          equals: #()
+        self
+          assert: (self steeringEventsIn: seen)
+          equals: #(ClaudeBackend readEvent: id)
+        self
+          assert: (self steeringIn: dir)
+          equals: #(ClaudeBackend steeringMessage: id content: "Only the tests, please.")
+      ]
+
+  testTheTurnGoesOnIfItEndsBeforeTheMessageIsRead =>
+    lines := #(
+      self queued: 1,
+      self result: "first" answers: #(),
+      self started: 1,
+      self result: "second" answers: #(1)
+    )
+    self
+      steered: #(lines)
+      do: [:backend :seen :dir |
+        id := (backend steer: "And the docs.") unwrap
+        outcome := self outcomeOf: backend
+        self
+          assert: (self textOf: outcome)
+          equals: "second"
+        self
+          assert: (self steeringEventsIn: seen)
+          equals: #(ClaudeBackend readEvent: id)
+        // Both ends were passed on, and both count.
+        self
+          assert: (self count: "result" in: seen)
+          equals: 2
+        self
+          assert: backend sessionResult usage
+          equals: #{"input" => 20, "output" => 4, "total" => 24}
+        self
+          assert: (self steeringIn: dir) size
+          equals: 1
+      ]
+
+  testAMessageSentAfterTheCliHasEndedItsTurnIsWaitedFor =>
+    // The CLI has written its result, but nobody has read that yet.
+    self
+      turn: #(self init, self result: "first" answers: #())
+      steered: #(#(self queued: 1, self started: 1, self result: "second" answers: #(1)))
+      takenBack: #()
+      do: [:backend :seen :dir |
+        self pump: backend until: [backend canSteer]
+        id := (backend steer: "And the docs.") unwrap
+        self assert: (self textOf: (self outcomeOf: backend)) equals: "second"
+        self assert: (self steeringEventsIn: seen) equals: #(ClaudeBackend readEvent: id)
+      ]
+
+  testAMessageAfterTheEndOfTheTurnIsRefusedAndNotSent =>
+    self
+      turn: #(self init, self result: "done" answers: #())
+      steered: #()
+      takenBack: #()
+      do: [:backend :seen :dir |
+        self assert: (self outcomeOf: backend) isOk
+        self deny: backend canSteer
+        self assert: (backend steer: "Too late.") error kind equals: "no_turn"
+        self assert: (self steeringIn: dir) equals: #()
+        self assert: backend unreadMessages equals: #()
+      ]
+
+  testTwoMessagesAreReadInOneTurnEach =>
+    self
+      steered: #(
+        #(self queued: 1),
+        #(
+          self queued: 2,
+          self started: 1,
+          self result: "one" answers: #(1),
+          self started: 2,
+          self result: "two" answers: #(2)
+        )
+      )
+      do: [:backend :seen :dir |
+        first := (backend steer: "A") unwrap
+        second := (backend steer: "B") unwrap
+        self deny: first =:= second
+        self
+          assert: backend unreadMessages
+          equals: #(first, second)
+        self
+          assert: (self textOf: (self outcomeOf: backend))
+          equals: "two"
+        self
+          assert: (self steeringEventsIn: seen)
+          equals: #(ClaudeBackend readEvent: first, ClaudeBackend readEvent: second)
+      ]
+
+  testTwoMessagesThatTheCliMergesAreBothRead =>
+    // Only the documented list in the result names the first one here.
+    self
+      steered: #(
+        #(self queued: 1),
+        #(self queued: 2, self started: 2, self result: "both" answers: #(1, 2))
+      )
+      do: [:backend :seen :dir |
+        first := (backend steer: "A") unwrap
+        second := (backend steer: "B") unwrap
+        self
+          assert: (self textOf: (self outcomeOf: backend))
+          equals: "both"
+        self
+          assert: (self steeringEventsIn: seen)
+          equals: #(ClaudeBackend readEvent: second, ClaudeBackend readEvent: first)
+      ]
+
+  testAnInterruptedTurnGoesOnWithTheUnreadMessage =>
+    self
+      steered: #(
+        #(
+          self queued: 1,
+          self failure,
+          self lifecycle: "%1%" state: "started",
+          self result: "after all" answers: #(1)
+        )
+      )
+      do: [:backend :seen :dir |
+        backend steer: "A"
+        self assert: (self textOf: (self outcomeOf: backend)) equals: "after all"
+      ]
+
+  testATurnThatFailsAfterTheMessageWasReadHasFailed =>
+    self
+      steered: #(#(self queued: 1, self started: 1, self failure))
+      do: [:backend :seen :dir |
+        id := (backend steer: "A") unwrap
+        self assert: (self outcomeOf: backend) error kind equals: "turn_failed"
+        self assert: (self steeringEventsIn: seen) equals: #(ClaudeBackend readEvent: id)
+      ]
+
+  testStoppingLeavesTheUnreadMessageToTheCaller =>
+    self
+      steered: #(#(self queued: 1, self started: 1), #(self queued: 2))
+      do: [:backend :seen :dir |
+        read := (backend steer: "A") unwrap
+        unread := (backend steer: "B") unwrap
+        self pump: backend until: [backend unreadMessages =:= #(unread)]
+        backend stopProcess
+        self assert: backend unreadMessages equals: #(unread)
+        self assert: (self steeringEventsIn: seen) equals: #(ClaudeBackend readEvent: read)
+        self deny: backend canSteer
+        self assert: (backend steer: "C") error kind equals: "not_running"
+        self assert: (backend takeBack: unread) error kind equals: "not_running"
+      ]
+
+  testACliThatEndsLeavesTheUnreadMessageToTheCaller =>
+    self
+      steered: #(#(self queued: 1))
+      do: [:backend :seen :dir |
+        id := (backend steer: "A") unwrap
+        self pump: backend until: [(self count: "command_lifecycle" in: seen) =:= 1]
+        self endCliIn: dir
+        self assert: (self outcomeOf: backend) error kind equals: "port_exit"
+        self assert: backend unreadMessages equals: #(id)
+        self deny: backend canSteer
+      ]
+
+  testAnUnreadMessageIsTakenBack =>
+    self
+      turn: #(self init)
+      steered: #(#(self queued: 1))
+      takenBack: #(self lifecycle: "%1%" state: "cancelled", self result: "without" answers: #())
+      do: [:backend :seen :dir |
+        self pump: backend until: [backend canSteer]
+        id := (backend steer: "A") unwrap
+        self assert: (backend takeBack: id) isOk
+        self assert: (self textOf: (self outcomeOf: backend)) equals: "without"
+        self assert: (self steeringEventsIn: seen) equals: #(ClaudeBackend takenBackEvent: id)
+        self assert: backend unreadMessages equals: #()
+      ]
+
+  testTakingBackTheLastOneEndsATurnThatWasOverOtherwise =>
+    self
+      turn: #(self init)
+      steered: #(#(self queued: 1, self result: "first" answers: #()))
+      takenBack: #(self lifecycle: "%1%" state: "cancelled")
+      do: [:backend :seen :dir |
+        self pump: backend until: [backend canSteer]
+        id := (backend steer: "A") unwrap
+        self pump: backend until: [(self count: "result" in: seen) =:= 1]
+        self assert: (backend takeBack: id) isOk
+        self assert: (self textOf: (self outcomeOf: backend)) equals: "first"
+        self deny: backend canSteer
+      ]
+
+  testAMessageThatWasReadCannotBeTakenBack =>
+    self
+      steered: #(#(self queued: 1, self started: 1))
+      do: [:backend :seen :dir |
+        id := (backend steer: "A") unwrap
+        self pump: backend until: [backend unreadMessages isEmpty]
+        self assert: (backend takeBack: id) error kind equals: "unknown_message"
+        self assert: (backend takeBack: "nope") error kind equals: "unknown_message"
+      ]
+
+  testAMessageReadWhileItIsTakenBackIsReported =>
+    self
+      turn: #(self init)
+      steered: #(#(self queued: 1))
+      takenBack: #(self started: 1, self result: "with it" answers: #(1))
+      do: [:backend :seen :dir |
+        self pump: backend until: [backend canSteer]
+        id := (backend steer: "A") unwrap
+        self assert: (backend takeBack: id) isOk
+        self assert: (self textOf: (self outcomeOf: backend)) equals: "with it"
+        self assert: (self steeringEventsIn: seen) equals: #(ClaudeBackend readEvent: id)
+      ]
+
+  testAMessageAnswersNoPermissionQuestion =>
+    self
+      turn: #(self init, self ask: "r1")
+      steered: #(#(self queued: 1))
+      takenBack: #()
+      do: [:backend :seen :dir |
+        self pump: backend until: [backend openPermissionRequests =:= #("r1")]
+        self assert: (backend steer: "yes, allow r1") isOk
+        self pump: backend until: [(self count: "command_lifecycle" in: seen) =:= 1]
+        self assert: backend openPermissionRequests equals: #("r1")
+        self assert: (self sentIn: dir of: "control_response") equals: #()
+        self assert: (backend denyPermission: "r1" message: "No.") isOk
+        self assert: (self sentIn: dir of: "control_response") size equals: 1
+      ]
+
+  testACliThatDoesNotSayWhenItReadsGetsNoMessage =>
+    self
+      turn: #(Json generate: #{"type" => "system", "subtype" => "init", "session_id" => "s"})
+      steered: #()
+      takenBack: #()
+      do: [:backend :seen :dir |
+        // Not before the CLI has said anything, either.
+        self assert: (backend steer: "A") error kind equals: "unsupported"
+        self pump: backend until: [seen size =:= 1]
+        self deny: backend canSteer
+        self assert: (backend steer: "A") error kind equals: "unsupported"
+        self assert: (self steeringIn: dir) equals: #()
+      ]
+
+  testAPictureThatCannotBeSentKeepsTheMessageBack =>
+    self
+      steered: #()
+      do: [:backend :seen :dir |
+        picture := AgentPicture bytes: Binary empty mediaType: "image/png"
+        refused := backend steer: "A" pictures: #(picture)
+        self assert: refused error kind equals: "invalid_picture"
+        self assert: (self steeringIn: dir) equals: #()
+        self assert: backend unreadMessages equals: #()
+      ]
+
+  testAnotherMessageOfTheCliIsNoneOfOurs =>
+    self
+      turn: #(self init, self lifecycle: "somebody" state: "started", self result: "x" answers: #())
+      steered: #()
+      takenBack: #()
+      do: [:backend :seen :dir |
+        self assert: (self outcomeOf: backend) isOk
+        self assert: (self steeringEventsIn: seen) equals: #()
+      ]
+
+  testCodexSaysThatItCannot =>
+    codex := CodexClient start: "." config: #{} onEvent: nil
+    self deny: codex canSteer
+    self assert: (codex steer: "A") error kind equals: "unsupported"
+    self assert: (codex takeBack: "A") error kind equals: "unsupported"
+    self assert: codex unreadMessages equals: #()
+    codex stop
+
+  testBothBackendsConform =>
+    self assert: (ClaudeBackend conformsTo: #Steerable)
+    self assert: (CodexClient conformsTo: #Steerable)
+
+  // --- helpers ---
+
+  /// A turn in which the CLI has started, and prints `lines` at each message of `steer:`.
+  steered: lines do: block =>
+    self
+      turn: #(self init)
+      steered: lines
+      takenBack: #()
+      do: [:backend :seen :dir |
+        self pump: backend until: [backend canSteer]
+        block value: backend value: seen value: dir
+      ]
+
+  turn: lines steered: steered takenBack: takenBack do: block =>
+    dir := (File absolutePath: "target/bt-test-tmp/steer-{Uuid v4}") unwrap
+    command := FakeClaude
+      in: dir
+      script: #{#turn => lines, #steered => steered, #takenBack => takenBack}
+    seen := Ets new: #claudeSteerEvents type: #orderedSet
+    backend := ClaudeBackend
+      start: dir
+      config: #{"command" => command, "askPermission" => true}
+      onEvent: [:event | seen at: seen size put: event]
+    [
+      self assert: backend startSession isOk
+      self assert: (backend startTurn: "" prompt: "p" title: "T") isOk
+      block value: backend value: seen value: dir
+    ]
+      ensure: [
+        backend stop
+        seen delete
+        File deleteAll: dir
+      ]
+
+  /// Calls `streamStep` until `condition` holds; no turn may end on the way.
+  pump: backend until: condition =>
+    steps := 0
+    [condition value or: [steps >= 20]] whileFalse: [
+      self assert: backend streamStep equals: nil
+      steps := steps + 1
+    ]
+    self assert: condition value
+
+  outcomeOf: backend =>
+    outcome := nil
+    steps := 0
+    [outcome isNil and: [steps < 20]] whileTrue: [
+      outcome := backend streamStep
+      steps := steps + 1
+    ]
+    self deny: outcome isNil
+    outcome
+
+  textOf: outcome => (outcome unwrap at: "message") at: "result"
+
+  rawIn: seen => (seen keys sort collect: [:k | (seen at: k) at: "raw"])
+
+  count: type in: seen =>
+    ((self rawIn: seen) select: [:raw :: Dictionary | (raw at: "type") =:= type]) size
+
+  /// What the backend itself told of the messages, in order.
+  steeringEventsIn: seen =>
+    (self rawIn: seen) select: [:raw :: Dictionary | (raw at: "type") startsWith: "message_"]
+
+  sentIn: dir of: type =>
+    ((File readAll: dir ++ "/stdin.txt") unwrap lines reject: [:line | line isEmpty])
+      collect: [:line | (Json parse: line) unwrap]
+      |> select: [:msg :: Dictionary | (msg at: "type") =:= type]
+
+  /// The messages with an id that the fake CLI got.
+  steeringIn: dir =>
+    (self sentIn: dir of: "user") select: [:msg :: Dictionary | msg includesKey: "uuid"]
+
+  endCliIn: dir =>
+    pid := (File readAll: dir ++ "/pid.txt") unwrap trim
+    command := System osFamily =:= "win32" ifTrue: ["taskkill /F /PID "] ifFalse: ["kill -9 "]
+    OS run: command ++ pid
+
+  init =>
+    Json generate: #{
+      "type" => "system",
+      "subtype" => "init",
+      "session_id" => "s",
+      "capabilities" => #("interrupt_receipt_v1", "msg_lifecycle_v1")
+    }
+
+  queued: number => self lifecycle: "%{number}%" state: "queued"
+
+  started: number => self lifecycle: "%{number}%" state: "started"
+
+  completed: number => self lifecycle: "%{number}%" state: "completed"
+
+  lifecycle: id state: state =>
+    Json generate: #{"type" => "command_lifecycle", "command_uuid" => id, "state" => state}
+
+  result: text answers: numbers =>
+    Json generate: #{
+      "type" => "result",
+      "subtype" => "success",
+      "result" => text,
+      "usage" => #{"input_tokens" => 10, "output_tokens" => 2},
+      "user_message_uuids" => (numbers collect: [:n | "%{n}%"])
+    }
+
+  failure =>
+    Json generate: #{
+      "type" => "result",
+      "subtype" => "error_during_execution",
+      "is_error" => true,
+      "errors" => #("stopped")
+    }
+
+  ask: id =>
+    Json generate: #{
+      "type" => "control_request",
+      "request_id" => id,
+      "request" => #{"subtype" => "can_use_tool", "tool_name" => "Bash", "input" => #{}}
+    }

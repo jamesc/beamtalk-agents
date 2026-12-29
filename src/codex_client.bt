@@ -752,6 +752,23 @@ typed Actor subclass: CodexClient
       unsupported: "CodexClient can't say which tools of an MCP server only read"
     )
 
+  /// False: a message can't be given to a turn that runs. Codex documents `turn/steer`, but not
+  /// how one learns that the message was read, so one could be lost or sent twice.
+  canSteer -> Boolean => false
+
+  /// Always an error, of the kind "unsupported", and nothing is sent: see `canSteer`. Wait for the
+  /// end of the turn. `ClaudeBackend steer:` says what it is about.
+  steer: text :: String -> Result(String, CodexError) =>
+    self steer: text pictures: #()
+
+  steer: _text :: String pictures: _pictures :: List(AgentPicture) -> Result(String, CodexError) =>
+    Result error: (CodexError unsupported: "CodexClient can't give a message to a turn that runs")
+
+  takeBack: _id :: String -> Result(Nil, CodexError) =>
+    Result error: (CodexError unsupported: "CodexClient can't give a message to a turn that runs")
+
+  unreadMessages -> List(String) => #()
+
   /// Timeout error in this backend's taxonomy (AgentBackend seam).
   turnTimeout -> AgentError => CodexError turnTimeoutUnread: self.unreadLines
 

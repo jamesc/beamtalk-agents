@@ -73,6 +73,11 @@
 /// MCP server says so too, under "read_only". It is the server's own word and no proof,
 /// and nothing here is allowed because of it.
 ///
+/// `steer:` gives the agent a message while a turn runs, if the CLI can say when it was read
+/// (`canSteer`). It reads it after the tool calls that run, else in a turn that it starts by
+/// itself after its `result`. Here that is one turn: it ends when no such message is unread.
+/// `scripts/check_claude_steering.py` checks what this relies on with the real CLI.
+///
 /// Pictures go with a question by `startTurn:prompt:pictures:title:`, as bytes that the
 /// caller gives. What can't be sent is refused before anything is (`problemInPictures:`).
 ///
@@ -152,8 +157,21 @@ typed Actor subclass: ClaudeBackend
   /// Lines of the turn that is running that should have been JSON and weren't read.
   state: unreadLines :: Integer = 0
 
+  /// Is there a turn that `streamStep` hasn't ended?
+  state: turnRuns :: Boolean = false
+  /// Does the CLI say when it has read a message (its capability `msg_lifecycle_v1`)?
+  state: tellsWhenRead :: Boolean = false
+  /// The ids of the messages of `steer:` that the agent has not read, the oldest first.
+  state: unread :: List(String) = #()
+  /// How the turn ended, while the CLI may still go on with an unread message.
+  state: heldOutcome :: Result(Dictionary, AgentError) | Nil = nil
+  /// Has this turn gone on after a `result`? The next one's usage is then added.
+  state: wentOn :: Boolean = false
+  /// How often `takeBack:` was sent, for the ids of its requests.
+  state: takeBackCount :: Integer = 0
+
   class secretState -> List(Symbol) =>
-    #(#env, #mcpServers, #lastMessage, #questions)
+    #(#env, #mcpServers, #lastMessage, #questions, #heldOutcome)
 
   /// Messages that carry agent output.
   class secretSelectors -> List(Symbol) =>
@@ -162,7 +180,8 @@ typed Actor subclass: ClaudeBackend
       #emitEvent:, #sendJson:, #noteUnread:, #writeMcpConfig:, #emitDenied:toolUseId:input:,
       #withDenialsRedacted:, #handleControl:, #handlePermissionAsk:requestId:,
       #ask:tool:toolUseId:input:reason:, #startTurn:prompt:pictures:title:, #sendTurn:title:,
-      #allowPermission:, #denyPermission:message:, #answer:with:
+      #allowPermission:, #denyPermission:message:, #answer:with:, #steer:, #steer:pictures:,
+      #handleResult:, #endTurn:, #noteLifecycle:, #noteTakenBack:
     )
 
   /// Spawns a new ClaudeBackend actor bound to the given workspace directory.
@@ -346,6 +365,32 @@ typed Actor subclass: ClaudeBackend
       "request_id" => requestId,
       "request" => #{"subtype" => "mcp_status"}
     }
+
+  /// `control_request` to drop a message that wasn't read: the `cancelAsyncMessage()` of the
+  /// Agent SDK (0.3.358).
+  class takeBackRequest: requestId :: String message: id :: String -> Dictionary =>
+    #{
+      "type" => "control_request",
+      "request_id" => requestId,
+      "request" => #{"subtype" => "cancel_async_message", "message_uuid" => id}
+    }
+
+  /// The user message for `steer:`. "next" is the CLI's default: in this turn if a tool call is
+  /// still to end, else in the next.
+  class steeringMessage: id :: String content: content :: String | List -> Dictionary =>
+    #{
+      "type" => "user",
+      "uuid" => id,
+      "priority" => "next",
+      "message" => #{"role" => "user", "content" => content}
+    }
+
+  /// Does this `system/init` say that the CLI reports when it reads a message?
+  class tellsWhenRead: init :: Dictionary -> Boolean =>
+    (init at: "capabilities" ifAbsent: [nil]) match: [
+      list :: List -> list includes: "msg_lifecycle_v1";
+      _ -> false
+    ]
 
   /// `control_response` allowing a `can_use_tool` ask. `updatedInput`
   /// is required (a bare allow is rejected), so the input echoes back.
@@ -582,6 +627,16 @@ typed Actor subclass: ClaudeBackend
       _ -> nil
     ]
 
+  /// The counters of two results of one turn, summed up.
+  class add: more :: Dictionary to: counters :: Dictionary -> Dictionary =>
+    #("input", "output", "total")
+      inject: #{}
+      into: [:sums :: Dictionary :key :: String |
+        before :: Integer := counters at: key
+        now :: Integer := more at: key
+        sums at: key put: before + now
+      ]
+
   class isTotalOnly: usage :: Dictionary -> Boolean =>
     (usage includesKey: "total_tokens")
       and: [(usage includesKey: "input_tokens") not and: [(usage includesKey: "output_tokens") not]]
@@ -690,8 +745,8 @@ typed Actor subclass: ClaudeBackend
   class knownWords -> List(String) =>
     #(
       "system", "assistant", "user", "result", "stream_event", "control_request",
-      "control_response", "control_cancel_request", "rate_limit_event", "init", "hook_started",
-      "hook_response", "success", "error_max_turns", "error_during_execution",
+      "control_response", "control_cancel_request", "command_lifecycle", "rate_limit_event", "init",
+      "hook_started", "hook_response", "success", "error_max_turns", "error_during_execution",
       "error_max_budget_usd", "can_use_tool", "hook_callback", "mcp_message"
     )
 
@@ -763,9 +818,19 @@ typed Actor subclass: ClaudeBackend
       _ -> ""
     ]
 
+  /// The "raw" of the event for a message of `steer:` that the agent has read.
+  class readEvent: id :: String -> Dictionary =>
+    #{"type" => "message_read", "message_id" => id}
+
+  /// The "raw" of the event for a message that was taken back, and which the agent won't read.
+  class takenBackEvent: id :: String -> Dictionary =>
+    #{"type" => "message_taken_back", "message_id" => id}
+
   /// Opens the `claude` subprocess and sets self.proc.
   launch -> Result(Nil, AgentError) =>
     self.configProblem ifNotNil: [:problem | ^Result error: (ClaudeError invalidOption: problem)]
+    self.tellsWhenRead := false
+    self.unread := #()
     self removeMcpConfig
     self.mcpServers isEmpty ifFalse: [
       written := self writeMcpConfig: (Json generate: #{"mcpServers" => self.mcpServers})
@@ -940,6 +1005,7 @@ typed Actor subclass: ClaudeBackend
         // A future CLI may emit init on boot — take the real id.
         sid := msg at: "session_id" ifAbsent: [nil]
         self.sessionId := sid
+        self.tellsWhenRead := ClaudeBackend tellsWhenRead: msg
         self removeMcpConfig
         Logger info: "claude session ready" metadata: #{"sessionId" => (LogSafe id: sid)}
         self emitEvent: msg
@@ -1016,7 +1082,10 @@ typed Actor subclass: ClaudeBackend
     self.unreadLines := 0
     self.waitedMs := 0
     self.waitingSince isNil ifFalse: [self.waitingSince := self nowMs]
+    self.heldOutcome := nil
+    self.wentOn := false
     self sendJson: #{"type" => "user", "message" => #{"role" => "user", "content" => content}}
+    self.turnRuns := true
     Result ok: #{"sessionId" => self.sessionId}
 
   /// Reads and processes the next stream event. Returns nil if no
@@ -1025,8 +1094,9 @@ typed Actor subclass: ClaudeBackend
   streamStep -> Result(Dictionary, AgentError) | Nil =>
     event := self readEvent: 1000
     event isNil ifTrue: [^nil]
-    event isError ifTrue: [^event]
-    self handleMessage: event unwrap
+    outcome := event isError ifTrue: [event] ifFalse: [self handleMessage: event unwrap]
+    outcome isNil ifFalse: [self.turnRuns := false]
+    outcome
 
   handleMessage: msg :: Dictionary -> Result(Dictionary, AgentError) | Nil =>
     type := msg at: "type" ifAbsent: [nil]
@@ -1036,11 +1106,13 @@ typed Actor subclass: ClaudeBackend
     // The answer to `initialize`, when a hook event came before it.
     type =:= "control_response" ifTrue: [^self noteControlResponse: msg]
     type =:= "result" ifTrue: [^self handleResult: msg]
+    type =:= "command_lifecycle" ifTrue: [^self noteLifecycle: msg]
     // init arrives after the first user message (see startSession):
     // record the real session id, keep streaming.
     ((type =:= "system") and: [(msg at: "subtype" ifAbsent: [nil]) =:= "init"]) ifTrue: [
       sid := msg at: "session_id" ifAbsent: [nil]
       sid isNil ifFalse: [self.sessionId := sid]
+      self.tellsWhenRead := ClaudeBackend tellsWhenRead: msg
       self removeMcpConfig
       Logger info: "claude session ready" metadata: #{"sessionId" => (LogSafe id: sid)}
       (sid =/= nil and: [self.resumeSessionId =/= nil and: [sid =/= self.resumeSessionId]])
@@ -1051,15 +1123,119 @@ typed Actor subclass: ClaudeBackend
     self emitEvent: msg
     nil
 
-  handleResult: received :: Dictionary -> Result(Dictionary, AgentError) =>
+  /// The end of the turn, unless a message is unread: the CLI starts another turn for that by
+  /// itself, whatever became of this one.
+  handleResult: received :: Dictionary -> Result(Dictionary, AgentError) | Nil =>
     msg := self withDenialsRedacted: received
     // A present `"subtype": null` reads like a missing key (ADR 0155).
     #{?"subtype" => rawSubtype} := msg
     subtype := rawSubtype ifNil: ["success"]
     self emitEvent: msg
-    (ClaudeBackend isFailure: msg)
+    self noteAnswered: msg
+    outcome := (ClaudeBackend isFailure: msg)
       ifTrue: [self turnFailed: msg subtype: subtype]
       ifFalse: [self turnCompleted: msg]
+    self endTurn: outcome
+
+  /// Answers `outcome`, or keeps it and answers nil while a message is unread.
+  endTurn: outcome :: Result(Dictionary, AgentError) -> Result(Dictionary, AgentError) | Nil =>
+    self.heldOutcome := self.unread isEmpty ifTrue: [nil] ifFalse: [outcome]
+    self.wentOn := self.unread isEmpty not
+    self.unread isEmpty ifTrue: [outcome] ifFalse: [nil]
+
+  // --- Messages during a turn ---
+
+  /// Would `steer:` be taken now? False between turns, until the CLI has reported the start of
+  /// its first turn, and with a CLI that doesn't say when it reads a message.
+  canSteer -> Boolean => self.turnRuns and: [self.tellsWhenRead]
+
+  /// Gives the agent `text` while its turn runs, and answers an id for it at once. The agent reads
+  /// it when the tool calls that run now have ended, or after its answer if there are none, and
+  /// the turn goes on until it has. Then there is an event (see `readEvent:`). The message
+  /// answers no permission question, whatever it says.
+  ///
+  /// With an error nothing was sent: "no_turn" (the turn has ended: send it with
+  /// `startTurn:prompt:title:`), "unsupported" (see `canSteer`), "not_running" or
+  /// "invalid_picture".
+  ///
+  /// Don't send this from the `onEvent` block, which runs in this actor.
+  steer: text :: String -> Result(String, ClaudeError) =>
+    self steer: text pictures: #()
+
+  steer: text :: String pictures: pictures :: List(AgentPicture) -> Result(String, ClaudeError) =>
+    (self hasField: #proc) ifFalse: [^Result error: ClaudeError notRunning]
+    self.turnRuns ifFalse: [^Result error: ClaudeError noTurn]
+    self.tellsWhenRead ifFalse: [
+      ^Result error: (ClaudeError unsupported: "this CLI does not say when it reads a message")
+    ]
+    problem := ClaudeBackend problemInPictures: pictures
+    problem isNil ifFalse: [^Result error: (ClaudeError invalidPicture: problem)]
+    id := Uuid v4 asString
+    content := ClaudeBackend contentOf: text pictures: pictures
+    [
+      self sendJson: (ClaudeBackend steeringMessage: id content: content)
+      self.unread := self.unread ++ #(id)
+      Result ok: id
+    ]
+      on: Error
+      // `streamStep` reports the exit.
+      do: [:_e | Result error: ClaudeError notRunning]
+
+  /// Asks the CLI to drop a message that the agent hasn't read. It returns at once. What became
+  /// of it is an event of a later `streamStep`: taken back (see `takenBackEvent:`), or read, if
+  /// this came too late. The error is of the kind "unknown_message" if it isn't unread, and
+  /// "not_running" without a CLI.
+  takeBack: id :: String -> Result(Nil, ClaudeError) =>
+    (self hasField: #proc) ifFalse: [^Result error: ClaudeError notRunning]
+    (self.unread includes: id) ifFalse: [^Result error: ClaudeError unknownMessage]
+    self.takeBackCount := self.takeBackCount + 1
+    requestId := "agents-take-back-{self.takeBackCount}"
+    [
+      self sendJson: (ClaudeBackend takeBackRequest: requestId message: id)
+      Result ok: nil
+    ] on: Error do: [:_e | Result error: ClaudeError notRunning]
+
+  /// The ids of the messages of `steer:` that the agent has not read, the oldest first. When the
+  /// CLI has ended they are lost to it, also if the session is resumed: send them again.
+  unreadMessages -> List(String) => self.unread
+
+  /// What the CLI does with a message: "queued", "started" (it goes to the model now),
+  /// "completed" or "cancelled". This isn't in Claude Code's documentation.
+  noteLifecycle: msg :: Dictionary -> Result(Dictionary, AgentError) | Nil =>
+    self emitEvent: msg
+    id := (msg at: "command_uuid" ifAbsent: [nil]) match: [
+      text :: String -> text;
+      _ -> ^nil
+    ]
+    (self.unread includes: id) ifFalse: [^nil]
+    (msg at: "state" ifAbsent: [nil]) match: [
+      "started" -> (self noteRead: id);
+      "completed" -> (self noteRead: id);
+      "cancelled" -> (self noteTakenBack: id);
+      _ -> nil
+    ]
+
+  /// A `result` names the messages that it answers. This one is documented.
+  noteAnswered: msg :: Dictionary -> Nil =>
+    (msg at: "user_message_uuids" ifAbsent: [nil]) match: [
+      ids :: List -> (self.unread select: [:id | ids includes: id]) do: [:id | self noteRead: id];
+      _ -> nil
+    ]
+    nil
+
+  /// The turn goes on with this message, so an end that was kept is none.
+  noteRead: id :: String -> Nil =>
+    self.unread := self.unread reject: [:each | each =:= id]
+    self.heldOutcome := nil
+    self emitEvent: (ClaudeBackend readEvent: id)
+
+  /// If the CLI had ended its turn already, nothing follows any more, and the end that was kept
+  /// is the end of the turn.
+  noteTakenBack: id :: String -> Result(Dictionary, AgentError) | Nil =>
+    self.unread := self.unread reject: [:each | each =:= id]
+    self emitEvent: (ClaudeBackend takenBackEvent: id)
+    held := self.heldOutcome
+    held isNil ifTrue: [nil] ifFalse: [self endTurn: held]
 
   /// A `result` message with the session's secrets removed from its
   /// `permission_denials`. The caller gets that list in the event, in the turn's
@@ -1138,6 +1314,12 @@ typed Actor subclass: ClaudeBackend
       _ -> false
     ]
     isMcpStatus ifTrue: [^self noteMcpStatus: response]
+    isTakeBack := (response at: "request_id" ifAbsent: [nil]) match: [
+      id :: String -> id startsWith: "agents-take-back-";
+      _ -> false
+    ]
+    // What became of the message comes as `command_lifecycle`.
+    isTakeBack ifTrue: [^nil]
     ((response at: "subtype" ifAbsent: [nil]) =:= "error")
       ifTrue: [Logger warn: "claude refused the initialize request"]
     nil
@@ -1400,11 +1582,15 @@ typed Actor subclass: ClaudeBackend
     nil
 
   /// Records what a `result` message reports, so `sessionResult` answers the
-  /// latest figures: `usage` is that turn's alone, `modelUsage` the session's
-  /// running totals.
+  /// latest figures: `usage` is that turn's alone, summed up if the turn had more than one
+  /// `result` (see `steer:`), `modelUsage` the session's running totals.
   noteUsage: counters :: Dictionary | Nil from: msg :: Dictionary -> Nil =>
     (msg at: "type" ifAbsent: [nil]) =:= "result" ifFalse: [^nil]
-    counters isNil ifFalse: [self.usage := counters]
+    counters isNil ifFalse: [
+      self.usage := self.wentOn
+        ifTrue: [ClaudeBackend add: counters to: self.usage]
+        ifFalse: [counters]
+    ]
     totals := ClaudeBackend extractSessionUsage: msg
     totals isNil ifFalse: [self.sessionUsage := totals]
     nil
@@ -1439,6 +1625,8 @@ typed Actor subclass: ClaudeBackend
   stopProcess -> Nil =>
     Logger debug: "claude process stopping"
     self dropQuestions
+    self.turnRuns := false
+    self.heldOutcome := nil
     self.mcpStatusCount := 0
     self.readOnlyMarks := #{}
     (self hasField: #proc) ifTrue: [
