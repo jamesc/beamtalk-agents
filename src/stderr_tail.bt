@@ -5,7 +5,7 @@
 /// reports its failure. A CLI may quote its configuration there, so the
 /// session's secrets are removed, and the rest is handed over only on request
 /// (see `AgentError stderr`), never put in a message or logged.
-Object subclass: StderrTail
+internal Object subclass: StderrTail
 
   class maxLines -> Integer => 10
 

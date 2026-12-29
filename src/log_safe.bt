@@ -5,7 +5,7 @@
 /// a secret anywhere in a line, so nothing it wrote is logged as written: a
 /// word is logged only when it is one we already know, and an id only when it
 /// is a UUID.
-Object subclass: LogSafe
+internal Object subclass: LogSafe
 
   /// `value` if it is one of `known`, else "other".
   class word: value :: Object known: known :: List(String) -> String =>
