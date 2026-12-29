@@ -30,7 +30,8 @@ Object subclass: FakeDuo
       do: [:name | (File writeAll: "{dir}/bin/{name}" contents: "") unwrap]
     fake := "{dir}/fake.es"
     (File writeAll: fake contents: (File readAll: "test/fixtures/fake_duo.es") unwrap) unwrap
-    (File setMode: fake mode: 8r755) unwrap
+    // Windows has no such mode. No test starts the fake there.
+    System osFamily =:= "win32" ifFalse: [(File setMode: fake mode: 8r755) unwrap]
     here := (File absolutePath: dir) unwrap
     path := System getEnv: "PATH"
     #{
