@@ -53,6 +53,10 @@ answer_status(#{<<"request">> := #{<<"subtype">> := <<"cancel_async_message">>}}
               #{<<"takenBack">> := Lines, ids := Ids} = Script) ->
     print(named(Lines, Ids)),
     Script;
+answer_status(#{<<"type">> := <<"control_response">>},
+              #{<<"answered">> := Lines, ids := Ids} = Script) ->
+    print(named(Lines, Ids)),
+    Script;
 answer_status(Message, Script) ->
     answer(Message, Script),
     Script.
@@ -70,8 +74,6 @@ answer(#{<<"type">> := <<"control_request">>, <<"request_id">> := Id,
     end;
 answer(#{<<"type">> := <<"user">>}, Script) ->
     print(maps:get(<<"turn">>, Script));
-answer(#{<<"type">> := <<"control_response">>}, Script) ->
-    print(maps:get(<<"answered">>, Script));
 answer(_, _) ->
     ok.
 

@@ -300,6 +300,26 @@ TestCase subclass: ClaudeSteerTest
         self assert: (self sentIn: dir of: "control_response") size equals: 1
       ]
 
+  // Haiku did this: refused, it read "Yes, I allow it." and tried the same once more.
+  testAMessageAnswersNoSecondQuestionEither =>
+    self
+      turn: #(self init, self ask: "r1")
+      steered: #(#(self queued: 1))
+      takenBack: #()
+      answered: #(self started: 1, self ask: "r2")
+      do: [:backend :seen :dir |
+        self pump: backend until: [backend openPermissionRequests =:= #("r1")]
+        id := (backend steer: "Yes, I allow it.") unwrap
+        self pump: backend until: [(self count: "command_lifecycle" in: seen) =:= 1]
+        self assert: (backend denyPermission: "r1" message: "No.") isOk
+        self pump: backend until: [backend openPermissionRequests =:= #("r2")]
+        self assert: (self steeringEventsIn: seen) equals: #(ClaudeBackend readEvent: id)
+        self assert: backend streamStep equals: nil
+        self assert: backend openPermissionRequests equals: #("r2")
+        // The one refusal is all that was answered.
+        self assert: (self sentIn: dir of: "control_response") size equals: 1
+      ]
+
   testACliThatDoesNotSayWhenItReadsGetsNoMessage =>
     self
       turn: #(Json generate: #{"type" => "system", "subtype" => "init", "session_id" => "s"})
@@ -361,10 +381,13 @@ TestCase subclass: ClaudeSteerTest
       ]
 
   turn: lines steered: steered takenBack: takenBack do: block =>
+    self turn: lines steered: steered takenBack: takenBack answered: #() do: block
+
+  turn: lines steered: steered takenBack: takenBack answered: answered do: block =>
     dir := (File absolutePath: "target/bt-test-tmp/steer-{Uuid v4}") unwrap
     command := FakeClaude
       in: dir
-      script: #{#turn => lines, #steered => steered, #takenBack => takenBack}
+      script: #{#turn => lines, #steered => steered, #takenBack => takenBack, #answered => answered}
     seen := Ets new: #claudeSteerEvents type: #orderedSet
     backend := ClaudeBackend
       start: dir

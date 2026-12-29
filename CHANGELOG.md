@@ -12,6 +12,12 @@
 - The protocol `Steerable` for these. `AgentBackend` is as it was.
 - The error kinds `no_turn` and `unknown_message`, and `unsupported` in `ClaudeError`.
 
+### Changed
+
+- The helpers of the two backends are now `internal`: `CliText`, `ConfigCheck`, `LogSafe`,
+  `PrivateFile` and `StderrTail`. The compiler refuses their names in another package (E0401).
+  The next release therefore needs a new series, 0.5.0 (BT-7390).
+
 ## 0.4.0
 
 ### Added

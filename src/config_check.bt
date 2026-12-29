@@ -16,7 +16,7 @@ type ConfigType = #string | #strings | #integer | #boolean | #dictionary | #chec
 /// ConfigCheck problemIn: #{"model" => 1} types: #{"model" => #string}
 /// // => "model must be a string"
 /// ```
-typed Object subclass: ConfigCheck
+internal typed Object subclass: ConfigCheck
 
   /// The type of each key that both backends have.
   class commonTypes -> Dictionary(String, ConfigType) =>
