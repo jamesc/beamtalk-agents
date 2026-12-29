@@ -165,7 +165,7 @@ backend takeBack: id                               // as long as it is unread
   one for the message by itself. Here that is one turn: `streamStep` answers its end once, with
   the last result. There are then several `"result"` events, `usage` is their sum, and a
   failure of an earlier part is only in its event.
-- **An error means that nothing was sent**, so you can send the text in another way:
+- **An error of these kinds means that nothing was sent**, so you can send the text in another way:
 
 | Kind | What to do |
 |---|---|
@@ -174,10 +174,14 @@ backend takeBack: id                               // as long as it is unread
 | `not_running` | there is no CLI, or it has ended |
 | `invalid_picture` | see [Pictures with a question](#pictures-with-a-question) |
 
-- **If the turn ends in another way** (you stop the session, the CLI exits, or the agent asks
-  the user something), `unreadMessages` has the ids of those that were not read. After a stop or an
-  exit they are gone, also when the session is resumed, so sending them again doesn't double them.
-  Remember the texts yourself.
+- **A timeout of the call to the actor says nothing.** The message may have been sent, so don't send
+  it again. `unreadMessages` tells.
+- **After a stop or an exit of the CLI,** `unreadMessages` has the ids of those that were not read.
+  They are lost to the agent, also when the session is resumed, so send them again. Remember the texts
+  yourself. In the moment in which the agent begins to read one, a stop can come before the CLI has
+  said so. That one is then in the list, and in the resumed session, too.
+- **After a turn that ended because the agent asked the user something** (`AskUserQuestion`), the CLI
+  goes on running and still reads them. Don't send them again unless you stop it first.
 - **`takeBack:` returns at once.** Which of the two became of the message is the event. For one that
   was read already it is an error of kind `unknown_message`.
 - **It answers no permission question**, whatever it says. A question stays open until you answer it,

@@ -1158,6 +1158,9 @@ typed Actor subclass: ClaudeBackend
   /// `startTurn:prompt:title:`), "unsupported" (see `canSteer`), "not_running" or
   /// "invalid_picture".
   ///
+  /// A CLI that doesn't read its input at the moment gets the message as soon as it does, so
+  /// that is no error. An actor call that times out here says nothing, so don't send it again then.
+  ///
   /// Don't send this from the `onEvent` block, which runs in this actor.
   steer: text :: String -> Result(String, ClaudeError) =>
     self steer: text pictures: #()
@@ -1172,14 +1175,11 @@ typed Actor subclass: ClaudeBackend
     problem isNil ifFalse: [^Result error: (ClaudeError invalidPicture: problem)]
     id := Uuid v4 asString
     content := ClaudeBackend contentOf: text pictures: pictures
-    [
-      self sendJson: (ClaudeBackend steeringMessage: id content: content)
-      self.unread := self.unread ++ #(id)
-      Result ok: id
-    ]
-      on: Error
-      // `streamStep` reports the exit.
-      do: [:_e | Result error: ClaudeError notRunning]
+    // `streamStep` reports an exit.
+    (self handOver: (ClaudeBackend steeringMessage: id content: content))
+      ifFalse: [^Result error: ClaudeError notRunning]
+    self.unread := self.unread ++ #(id)
+    Result ok: id
 
   /// Asks the CLI to drop a message that the agent hasn't read. It returns at once. What became
   /// of it is an event of a later `streamStep`: taken back (see `takenBackEvent:`), or read, if
@@ -1190,14 +1190,22 @@ typed Actor subclass: ClaudeBackend
     (self.unread includes: id) ifFalse: [^Result error: ClaudeError unknownMessage]
     self.takeBackCount := self.takeBackCount + 1
     requestId := "agents-take-back-{self.takeBackCount}"
-    [
-      self sendJson: (ClaudeBackend takeBackRequest: requestId message: id)
-      Result ok: nil
-    ] on: Error do: [:_e | Result error: ClaudeError notRunning]
+    (self handOver: (ClaudeBackend takeBackRequest: requestId message: id))
+      ifTrue: [Result ok: nil]
+      ifFalse: [Result error: ClaudeError notRunning]
 
-  /// The ids of the messages of `steer:` that the agent has not read, the oldest first. When the
-  /// CLI has ended they are lost to it, also if the session is resumed: send them again.
+  /// The ids of the messages of `steer:` that the agent has not read, the oldest first, until the
+  /// next `startSession`. When the CLI has ended they are lost to it, also if the session is
+  /// resumed: send them again. While it runs, it still reads them.
   unreadMessages -> List(String) => self.unread
+
+  /// Whether the CLI gets `msg`. One that waits for the CLI to read its input still arrives, so
+  /// a timeout is a yes. It is shorter than that of a call to this actor.
+  handOver: msg :: Dictionary -> Boolean =>
+    [
+      self.proc perform: #writeLine: withArguments: #(Json generate: msg) timeout: 3000
+      true
+    ] on: Error do: [:e | e kind =:= #timeout]
 
   /// What the CLI does with a message: "queued", "started" (it goes to the model now),
   /// "completed" or "cancelled". This isn't in Claude Code's documentation.
@@ -1223,9 +1231,10 @@ typed Actor subclass: ClaudeBackend
     ]
     nil
 
-  /// The turn goes on with this message, so an end that was kept is none.
+  /// The turn goes on with this message, so an end that was kept is none, nor its text the last.
   noteRead: id :: String -> Nil =>
     self.unread := self.unread reject: [:each | each =:= id]
+    self.heldOutcome isNil ifFalse: [self.lastMessage := nil]
     self.heldOutcome := nil
     self emitEvent: (ClaudeBackend readEvent: id)
 
@@ -1622,8 +1631,32 @@ typed Actor subclass: ClaudeBackend
 
   terminate: _reason :: Object -> Nil => self stopProcess
 
+  /// What the CLI has printed and nobody has read yet can say that a message was read. Sent
+  /// again, that one would be there twice.
+  readWhatIsLeft -> Nil =>
+    until := self nowMs + 500
+    [
+      line := self.proc readLine: 20
+      [self.unread isEmpty not and: [line notNil and: [self nowMs < until]]] whileTrue: [
+        (CliText json: line) ifOk: [:msg | self noteWhatWasRead: msg] ifError: [:_e | nil]
+        line := self.proc readLine: 20
+      ]
+      nil
+    ] on: Error do: [:_e | nil]
+
+  noteWhatWasRead: read :: Object -> Nil =>
+    msg := read match: [
+      d :: Dictionary -> d;
+      _ -> ^nil
+    ]
+    type := msg at: "type" ifAbsent: [nil]
+    type =:= "command_lifecycle" ifTrue: [self noteLifecycle: msg]
+    type =:= "result" ifTrue: [self noteAnswered: msg]
+    nil
+
   stopProcess -> Nil =>
     Logger debug: "claude process stopping"
+    ((self hasField: #proc) and: [self.unread isEmpty not]) ifTrue: [self readWhatIsLeft]
     self dropQuestions
     self.turnRuns := false
     self.heldOutcome := nil

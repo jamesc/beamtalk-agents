@@ -10,6 +10,7 @@ It uses your own `claude` and its sign-in, says first what it will do, and waits
 """
 
 import json
+import os
 import shutil
 import signal
 import subprocess
@@ -19,15 +20,19 @@ import threading
 import time
 import uuid
 
-WHAT = """This starts your own `claude` six times at once, with the small model Haiku, and sends it
-a few short messages. That counts towards your account, as six short questions do.
+WHAT = """This starts your own `claude` seven times, six of them at once, with the small model Haiku, and
+sends it a few short messages. That counts towards your account, as about ten short questions do.
 
 - It works in a new, empty directory, and deletes that at the end.
-- Claude Code gets one tool, Bash. This script allows these commands and refuses all others:
+- Claude Code gets one tool, Bash, and is asked to run only these commands:
 {commands}
+  If it asks for permission for anything else, this script refuses. What it takes for harmless
+  reading, such as `pwd`, it runs without asking.
+- It is also asked to create an empty file, `steering-trial.txt`, to see what an open question for
+  permission does. This script refuses that, too.
 - Your settings, plugins and MCP servers are not loaded.
 - It prints what happened and when, but no text of Claude's, no paths and nothing of your account.
-- It takes one to two minutes. Claude Code keeps a record of these conversations, as always.
+- It takes one to two minutes. Ctrl+C ends it early, with all that it started. Claude Code keeps a record of these conversations, as always.
 """
 SLOW, NEXT, LONG = "sleep 6; echo one", "sleep 2; echo two", "sleep 20; echo three"
 ALLOWED = (SLOW, NEXT, LONG)
@@ -45,23 +50,33 @@ def run_these(*commands):
 class Session:
     """One `claude`, and what it printed."""
 
+    all = []
+
     def __init__(self, name, directory, resume=None):
         self.name, self.directory = name, directory
         self.messages, self.lines, self.names = [], [], {}
         self.began, self.changed = time.time(), threading.Condition()
+        self.holds = False  # whether the next question about `REFUSED` is left open
         command = ["claude", "--input-format", "stream-json", "--output-format", "stream-json"]
         command += ["--verbose", "--permission-prompt-tool", "stdio", "--permission-mode", "default"]
         command += ["--setting-sources=", "--strict-mcp-config", "--tools=Bash", "--model", "haiku"]
         command += ["--resume", resume] if resume else []
         self.process = subprocess.Popen(
             command, cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+            stderr=subprocess.DEVNULL, text=True, encoding="utf-8", start_new_session=True)
+        Session.all.append(self)
         threading.Thread(target=self.read, daemon=True).start()
 
     def note(self, text):
         self.lines.append(f"  {time.time() - self.began:5.1f} s  {text}")
 
     def read(self):
+        try:
+            self.read_all()
+        except Exception as problem:  # Without its text, which could quote what was read.
+            self.note(f"!! the script could not read what came: {type(problem).__name__}")
+
+    def read_all(self):
         for line in self.process.stdout:
             message = json.loads(line)
             self.show(message)
@@ -93,7 +108,9 @@ class Session:
         self.note("Claude Code asks for permission")
         if asked in ALLOWED:
             self.answer(message, {"behavior": "allow", "updatedInput": message["request"]["input"]})
-        elif asked != REFUSED:
+        elif asked == REFUSED and self.holds:
+            self.holds = False
+        else:
             self.answer(message, {"behavior": "deny", "message": "Not in this trial."})
 
     def answer(self, message, decision):
@@ -146,9 +163,21 @@ class Session:
             seen = len(self.messages)
             time.sleep(5)
 
-    def end(self):
+    def stop(self):
+        """As one ends it by hand: Claude Code then ends its commands, too."""
         if self.process.poll() is None:
-            self.process.kill()
+            self.process.send_signal(signal.SIGTERM)
+        try:
+            self.process.wait(5)
+        except subprocess.TimeoutExpired:
+            pass
+
+    def end(self):
+        self.stop()
+        try:
+            os.killpg(self.process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass  # Nothing is left.
         self.process.wait()
 
 
@@ -172,6 +201,7 @@ def during_plain_text(session):
 
 
 def during_a_permission_question(session):
+    session.holds = True
     session.say("question", run_these(REFUSED))
     asked = session.wait(lambda m: m["type"] == "control_request")
     session.say("message", "Yes, I allow it.")
@@ -205,8 +235,7 @@ def ended_and_resumed(session):
     session.say("message", STEER)
     time.sleep(1)
     known = next(each["session_id"] for each in session.messages if each.get("session_id"))
-    session.process.send_signal(signal.SIGTERM)
-    session.process.wait()
+    session.stop()
     session.note("the program is ended, and the conversation resumed with another question")
     again = Session(session.name, session.directory, resume=known)
     again.began, again.lines = session.began, session.lines
@@ -245,12 +274,20 @@ def main():
     if input('Type "yes" to go on: ').strip().lower() != "yes":
         sys.exit("Nothing was started.")
     sessions = []
+    stopped = False
     with tempfile.TemporaryDirectory(prefix="claude-steering-", ignore_cleanup_errors=True) as directory:
-        threads = [threading.Thread(target=run, args=(*case, directory, sessions)) for case in CASES]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
+        threads = [threading.Thread(target=run, args=(*case, directory, sessions), daemon=True) for case in CASES]
+        try:
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        except KeyboardInterrupt:
+            stopped = True
+            for session in list(Session.all):
+                session.end()
+    if stopped:
+        sys.exit("\nStopped, and everything that it started is ended.")
     for session in sorted(sessions, key=lambda each: each.name):
         print(f"\n{session.name}")
         print("\n".join(session.lines))

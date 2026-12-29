@@ -225,6 +225,53 @@ TestCase subclass: ClaudeSteerTest
         self assert: (backend takeBack: "nope") error kind equals: "unknown_message"
       ]
 
+  testACliThatDoesNotReadItsInputStillGetsTheMessageOnce =>
+    System osFamily =:= "win32" ifTrue: [^self skip: "no SIGSTOP on Windows"]
+    lines := #(
+      self queued: 1,
+      self result: "first" answers: #(),
+      self started: 1,
+      self result: "second" answers: #(1)
+    )
+    self
+      steered: #(lines)
+      do: [:backend :seen :dir |
+        pid := (File readAll: dir ++ "/pid.txt") unwrap trim
+        OS run: "kill -STOP " ++ pid
+        // More than the pipe holds, as with a picture.
+        sent := [backend steer: ("x" repeat: 300000)] ensure: [OS run: "kill -CONT " ++ pid]
+        self assert: backend unreadMessages equals: #(sent unwrap)
+        self assert: (self textOf: (self outcomeOf: backend)) equals: "second"
+        self assert: (self steeringIn: dir) size equals: 1
+      ]
+
+  testStoppingReadsWhatTheCliHasSaidLast =>
+    self
+      steered: #(#(self queued: 1, self started: 1), #(self queued: 2))
+      do: [:backend :seen :dir |
+        read := (backend steer: "One") unwrap
+        unread := (backend steer: "Two") unwrap
+        // The CLI has said that it read the first one, and no `streamStep` has seen that.
+        tries := 0
+        [tries < 100 and: [(self steeringIn: dir) size < 2]] whileTrue: [
+          Erlang timer sleep: 50
+          tries := tries + 1
+        ]
+        backend stopProcess
+        self assert: backend unreadMessages equals: #(unread)
+        self assert: (self steeringEventsIn: seen) equals: #(ClaudeBackend readEvent: read)
+      ]
+
+  testAFailureHasNoTextOfTheAnswerBeforeIt =>
+    lines := #(self queued: 1, self result: "first" answers: #(), self started: 1, self failure)
+    self
+      steered: #(lines)
+      do: [:backend :seen :dir |
+        (backend steer: "And the docs.") unwrap
+        self assert: (self outcomeOf: backend) isError
+        self assert: backend sessionResult text isNil
+      ]
+
   testAMessageReadWhileItIsTakenBackIsReported =>
     self
       turn: #(self init)
