@@ -6,7 +6,7 @@
 /// shows it). The file sits in its own directory (mode 0700) and has mode 0600.
 /// A killed owner never removes its directory, so writing a new file also
 /// removes this user's directories older than a day.
-Object subclass: PrivateFile
+internal Object subclass: PrivateFile
 
   /// Writes `contents` to a new private file in the temporary directory and answers its path.
   class write: contents :: String -> Result(String, Exception) =>
