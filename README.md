@@ -6,7 +6,8 @@ taxonomies on a vendored `TaggedError` base. `DuoBackend` (GitLab Duo) [only rea
 
 ## Requirements
 
-Beamtalk 0.10.0 or later (`min-beamtalk`).
+Beamtalk 0.12.0 or later (`min-beamtalk`). Until 0.12.0 is released, use a nightly or edge build,
+which counts as 0.12.0: `curl -fsSL https://beamtalk.dev/install.sh | sh -s -- --nightly`.
 
 ## Keys of a config
 

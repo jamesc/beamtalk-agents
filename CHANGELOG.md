@@ -14,6 +14,8 @@
 
 - When `ClaudeBackend` refuses a tool, the agent is told what to do instead, or that another form
   doesn't help. It was "Denied by policy." before (BT-7530).
+- This version needs Beamtalk 0.12.0 or later (`min-beamtalk`), and until that is released a nightly
+  build. 0.6.0 says 0.10.0, but Beamtalk 0.11.2 can't compile it.
 
 ## 0.6.0
 
