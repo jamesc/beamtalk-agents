@@ -722,6 +722,14 @@ without them: `codex` for `CodexClientIntegrationTest`, `claude` for
 `scripts/check_claude_steering.py` runs the real `claude` to see how it takes a message during a
 turn, and needs no account. `scripts/try_claude_steering.py` does the same with yours.
 
+`scripts/check_claude_sandbox.py` shows what Claude Code's own
+[sandbox](https://code.claude.com/docs/en/sandboxing) does for an agent that a program starts:
+which commands run without a question, what they can write, read and reach, and whether tests run.
+It uses your `claude` but not your sign-in, as a stand-in takes the place of the model, so it costs
+nothing. It needs Python 3.9, git, and on Linux `bubblewrap` and `socat`, and takes about a minute.
+The backend has no key for the sandbox yet. The script's own test needs no `claude`:
+`python3 test/scripts/test_check_claude_sandbox.py`.
+
 `scripts/check_codex_policy.py` runs the real `codex` against hostile settings
 and workspaces, and needs no account. Run it after an update of Codex.
 
