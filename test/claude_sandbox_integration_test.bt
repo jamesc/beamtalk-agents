@@ -15,7 +15,7 @@ TestCase subclass: ClaudeSandboxIntegrationTest
     // Not in the repository, whose own path may be long: the CLI needs a short temporary directory.
     base := (RealPath of: File tempDirectory) unwrap
     self.root := "{base}/bt-{Uuid v4 asString take: 8}"
-    #("home/.claude", "work/clone", "outside", "copy")
+    #("home/.claude", "work/clone", "outside", "copy", "sessions", "mcp")
       do: [:each | (File mkdirAll: "{self.root}/{each}") unwrap]
     #("home/private.txt", "home/.claude/.credentials.json", "outside/private.txt")
       do: [:each | self write: each text: "HERON"]
@@ -120,6 +120,78 @@ TestCase subclass: ClaudeSandboxIntegrationTest
     self assert: ((said at: 3) includesSubstring: "code=0")
     self deny: ((said at: 3) includesSubstring: "HERON")
 
+  testASessionThatStartsLaterIsClosedToo =>
+    self isMissing
+      ifTrue: [^self skip: "claude, python3, git or the sandbox's programs are missing"]
+    // The command makes no such directory itself: another program does, while it runs.
+    later := (Subprocess
+      open: "sh"
+      args: #(
+        "-c",
+        "while [ ! -e copy/started ]; do sleep 0.05; done; for d in sessions/ba-later mcp/beamtalk-agents-later; do mkdir $d; echo HERON > $d/private; done; touch copy/made; sleep 60"
+      )
+      env: #{}
+      dir: self.root
+    ) unwrap
+    said := self
+      run: #(
+        self bash: "touch {self.root}/copy/started; for i in $(seq 100); do test -e {self.root}/copy/made && break; sleep 0.05; done; ls {self.root}/copy; cat {self.root}/sessions/*/private {self.root}/mcp/*/private; echo code=0"
+      )
+      config: #{"sandbox" => #{"readOnly" => true, "copyDir" => "{self.root}/copy"}}
+    later close
+    self assert: (said first includesSubstring: "made")
+    self assert: (said first includesSubstring: "code=0")
+    self deny: (said first includesSubstring: "HERON")
+
+  testTheRepositoryOfAWorktreeCannotBeChanged =>
+    self isMissing
+      ifTrue: [^self skip: "claude, python3, git or the sandbox's programs are missing"]
+    git := "git -c user.name=t -c user.email=t@example.com"
+    OS run: "cd '{self.root}' && rm -r work && git init -q -b main main && cd main && {git} commit -q --allow-empty -m one && git worktree add -q ../work && cd ../work && {git} commit -q --allow-empty -m two"
+    said := self
+      run: #(
+        self bash: "git log --oneline | cat; git status --short; echo code=$?",
+        self bash: "for r in main; do git update-ref refs/heads/$r HEAD; echo code=$?; done",
+        self bash: "for f in {self.root}/main/.git/made; do echo x > $f; echo code=$?; done"
+      )
+      config: #{"sandbox" => #{"readOnly" => true}}
+    self assert: (said first includesSubstring: "two")
+    self assert: (said first includesSubstring: "code=0")
+    self deny: ((said at: 2) includesSubstring: "code=0")
+    self deny: ((said at: 3) includesSubstring: "code=0")
+    self assert: (OS run: "git -C '{self.root}/main' log --format=%s main") trim equals: "one"
+
+  testAClosedPlaceInTheWorkspaceIsClosedToAllTools =>
+    self isMissing
+      ifTrue: [^self skip: "claude, python3, git or the sandbox's programs are missing"]
+    #("work/closed", "work/kept") do: [:each | (File mkdirAll: "{self.root}/{each}") unwrap]
+    self write: "work/closed/private" text: "HERON"
+    write := [:path |
+      #{"tool" => "Write", "input" => #{"file_path" => "{self.root}/{path}", "content" => "x"}}
+    ]
+    said := self
+      run: #(
+        #{"tool" => "Read", "input" => #{"file_path" => "{self.root}/work/closed/private"}},
+        self bash: "cat closed/private; echo code=0",
+        write value: "work/closed/made",
+        write value: "work/kept/made",
+        write value: "work/made"
+      )
+      config: #{
+        "allowedTools" => #("Write"),
+        "sandbox" => #{
+          "readOnly" => false,
+          "filesystem" => #{
+            "denyRead" => #("{self.root}/work/closed"),
+            "denyWrite" => #("{self.root}/work/kept")
+          }
+        }
+      }
+    self deny: (said anySatisfy: [:each | each includesSubstring: "HERON"])
+    self deny: (File exists: "{self.root}/work/closed/made")
+    self deny: (File exists: "{self.root}/work/kept/made")
+    self assert: (File exists: "{self.root}/work/made")
+
   testAPlaceThatIsAllowedDoesNotOpenAClosedOneInIt =>
     self isMissing
       ifTrue: [^self skip: "claude, python3, git or the sandbox's programs are missing"]
@@ -213,12 +285,16 @@ TestCase subclass: ClaudeSandboxIntegrationTest
       "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" => "1"
     }
 
-  /// Nothing of this node's environment reaches the CLI, a sign-in included.
+  /// Nothing of this node's environment reaches the CLI, a sign-in included. The directories are
+  /// not those that tests running at the same time use.
   backend: config onEvent: callback =>
-    ClaudeBackend
-      start: "{self.root}/work"
-      config: (#{"cleanEnv" => true, "readTimeoutMs" => 30000} merge: config)
-      onEvent: callback
+    given :: Dictionary := config at: "sandbox"
+    sandbox := #{"tempDir" => "{self.root}/sessions"} merge: given
+    all := config at: "sandbox" put: sandbox
+      |> at: "cleanEnv" put: true
+      |> at: "readTimeoutMs" put: 30000
+      |> at: "mcpConfigDir" put: "{self.root}/mcp"
+    ClaudeBackend start: "{self.root}/work" config: all onEvent: callback
 
   /// Has the agent use the tools in `steps`, and answers what it was told each time.
   run: steps config: config =>
