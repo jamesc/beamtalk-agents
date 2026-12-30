@@ -48,30 +48,37 @@ TestCase subclass: SessionProgramsTest
     self assert: found keys equals: #("200")
 
   testAProgramLeftBehindEndsWithTheSession =>
-    self
-      endsWithTheSession: "setsid sleep 604.25 >/dev/null 2>&1 </dev/null &"
-      named: "sleep 604.25"
+    self endsWithTheSession: [:program | "setsid {program}"]
 
   testOneWithoutTheMarkEndsToo =>
     // It is found through the shell that has started it, as with programs of macOS itself.
-    self
-      endsWithTheSession: "(env -u BEAMTALK_AGENTS_SESSION sleep 604.75; true) >/dev/null 2>&1 </dev/null &"
-      named: "sleep 604.75"
+    self endsWithTheSession: [:program | "(env -u BEAMTALK_AGENTS_SESSION {program}; true)"]
 
-  endsWithTheSession: command named: name =>
+  /// `start` answers the shell command that starts the program it gets.
+  endsWithTheSession: start =>
     System osFamily =:= "win32" ifTrue: [^self skip: "no sandbox on Windows"]
     (System findExecutable: "setsid") isNil ifTrue: [^self skip: "setsid is missing"]
     dir := (File absolutePath: "target/bt-test-tmp/session-programs") unwrap
+    // Two named pipes. `cat` opens the first one only once it runs, and the shell of the fake CLI
+    // waits for that in `: >`. So the program is there before the CLI answers anything. Then `cat`
+    // waits for the second one, which nobody opens.
+    program := "cat {dir}/up {dir}/never"
+    command := "mkfifo {dir}/up {dir}/never; {start value: program} >/dev/null 2>&1 </dev/null & : > {dir}/up"
     fake := FakeClaude in: dir script: #{#leaves => #(command)}
     backend := ClaudeBackend
       start: dir
       config: #{"command" => fake, "sandbox" => #{"readOnly" => true}, "readTimeoutMs" => 10000}
       onEvent: nil
-    patient := backend withTimeout: 30000
-    self assert: patient startSession isOk
-    running := [(OS run: "ps axww -o args= | grep -c '^{name}$' || true") trim]
-    self assert: running value equals: "1"
-    patient stopProcess
-    self assert: running value equals: "0"
-    backend stop
-    File deleteAll: dir
+    [
+      patient := backend withTimeout: 30000
+      self assert: patient startSession isOk
+      running := [(OS run: "ps axww -o args= | grep -cxF '{program}' || true") trim]
+      self assert: running value equals: "1"
+      patient stopProcess
+      self assert: running value equals: "0"
+    ]
+      ensure: [
+        // Also after a failed assertion, or the program would be left behind.
+        backend stop
+        File deleteAll: dir
+      ]
