@@ -166,6 +166,32 @@ TestCase subclass: ClaudeSandboxIntegrationTest
       ifTrue: [^self skip: "claude, python3, git or the sandbox's programs are missing"]
     #("work/closed", "work/kept") do: [:each | (File mkdirAll: "{self.root}/{each}") unwrap]
     self write: "work/closed/private" text: "HERON"
+    cell := #{
+      "cell_type" => "code",
+      "id" => "a",
+      "metadata" => #{},
+      "outputs" => #(),
+      "execution_count" => nil,
+      "source" => #("old")
+    }
+    book := Json generate: #{
+      "cells" => #(cell),
+      "metadata" => #{},
+      "nbformat" => 4,
+      "nbformat_minor" => 5
+    }
+    #("work/kept/book.ipynb", "work/book.ipynb") do: [:each | self write: each text: book]
+    change := [:path |
+      #{
+        "tool" => "NotebookEdit",
+        "input" => #{
+          "notebook_path" => "{self.root}/{path}",
+          "cell_id" => "a",
+          "new_source" => "CHANGED"
+        }
+      }
+    ]
+    read := [:path | #{"tool" => "Read", "input" => #{"file_path" => "{self.root}/{path}"}}]
     write := [:path |
       #{"tool" => "Write", "input" => #{"file_path" => "{self.root}/{path}", "content" => "x"}}
     ]
@@ -175,10 +201,14 @@ TestCase subclass: ClaudeSandboxIntegrationTest
         self bash: "cat closed/private; echo code=0",
         write value: "work/closed/made",
         write value: "work/kept/made",
-        write value: "work/made"
+        write value: "work/made",
+        read value: "work/kept/book.ipynb",
+        change value: "work/kept/book.ipynb",
+        read value: "work/book.ipynb",
+        change value: "work/book.ipynb"
       )
       config: #{
-        "allowedTools" => #("Write"),
+        "allowedTools" => #("Write", "Edit", "NotebookEdit"),
         "sandbox" => #{
           "readOnly" => false,
           "filesystem" => #{
@@ -191,6 +221,10 @@ TestCase subclass: ClaudeSandboxIntegrationTest
     self deny: (File exists: "{self.root}/work/closed/made")
     self deny: (File exists: "{self.root}/work/kept/made")
     self assert: (File exists: "{self.root}/work/made")
+    kept := (File readAll: "{self.root}/work/kept/book.ipynb") unwrap
+    self assert: kept equals: book
+    changed := (File readAll: "{self.root}/work/book.ipynb") unwrap
+    self assert: (changed includesSubstring: "CHANGED")
 
   testAPlaceThatIsAllowedDoesNotOpenAClosedOneInIt =>
     self isMissing

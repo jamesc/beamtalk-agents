@@ -157,8 +157,7 @@ internal typed Object subclass: ClaudePlaces
 
   /// `path` to compare it with others: on macOS upper and lower case are mostly the same.
   class folded: path :: String -> String =>
-    {_, name} := Erlang os type
-    name =:= #darwin ifTrue: [path lowercase] ifFalse: [path]
+    System osPlatform =:= "darwin" ifTrue: [path lowercase] ifFalse: [path]
 
   /// Where the CLI keeps its sign-in and what was said in all sessions.
   class cliDirectory: home :: String

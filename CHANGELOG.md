@@ -1,19 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 ### Added
 
 - `ClaudeBackend` has a config key `"sandbox"`: the agent's commands run in Claude Code's own sandbox,
   without a question. The session doesn't start unless the CLI confirms it. Each session has a
   temporary directory of its own, and what its commands left running ends with it. Without the key
-  nothing changes. The README has the keys, under "Commands in a sandbox" (BT-7530).
+  nothing changes. The README has the keys, under "Commands in a sandbox" (BT-7530). It also says
+  which directories are refused, what holds for git worktrees, and when to give `"mcpConfigDir"`.
 - The error kind `sandbox_unavailable` in `ClaudeError`.
 
 ### Changed
 
 - When `ClaudeBackend` refuses a tool, the agent is told what to do instead, or that another form
   doesn't help. It was "Denied by policy." before (BT-7530).
+- This version needs Beamtalk 0.12.0 or later (`min-beamtalk`), and until that is released a nightly
+  build. 0.6.0 says 0.10.0, but Beamtalk 0.11.2 can't compile it.
 
 ## 0.6.0
 
