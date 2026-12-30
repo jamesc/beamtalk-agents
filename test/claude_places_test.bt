@@ -1,0 +1,166 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// Which directories go together in a session with a sandbox.
+
+TestCase subclass: ClaudePlacesTest
+  field: root = ""
+
+  class serial -> Boolean => true
+
+  setUp =>
+    base := (RealPath of: File tempDirectory) unwrap
+    self.root := "{base}/bt-{Uuid v4 asString take: 8}"
+    #("home/.claude/in", "work/in", "copy/in", "sessions", "mcp", "keys", "main/.git/worktrees/w")
+      do: [:each | (File mkdirAll: "{self.root}/{each}") unwrap]
+    self
+
+  tearDown =>
+    self.root =:= "" ifFalse: [File deleteAll: self.root]
+    self
+
+  isWindows => System osFamily =:= "win32"
+
+  testPlacesThatGoTogether =>
+    self isWindows ifTrue: [^self skip: "no sandbox on Windows"]
+    (File makeSymlink: "{self.root}/link" to: "{self.root}/keys") unwrap
+    found := (self
+      places: #{"filesystem" => #{"denyRead" => #("{self.root}/link/", "{self.root}//none/x")}}
+      mcp: "mcp"
+    ) unwrap
+    self
+      assert: (found at: #root)
+      equals: "{self.root}/sessions"
+    self
+      assert: (found at: #mcpRoot)
+      equals: "{self.root}/mcp"
+    self
+      assert: (found at: #cliFiles)
+      equals: #("{self.root}/home/.claude", "{self.root}/home/.claude.json")
+    self
+      assert: (found at: #files)
+      equals: #{"denyRead" => #("{self.root}/keys", "{self.root}/none/x")}
+    // The workspace may be in the directory for the sessions.
+    self assert: (self places: #{"tempDir" => self.root} mcp: nil) isOk
+
+  testPlacesThatOpenAClosedOne =>
+    self isWindows ifTrue: [^self skip: "no sandbox on Windows"]
+    copy := #{"copyDir" => "{self.root}/copy"}
+    #("work", "work/in", "copy", "copy/in") do: [:each |
+      self assertRefused: (self places: (copy at: "tempDir" put: "{self.root}/{each}") mcp: nil)
+      self assertRefused: (self places: copy mcp: each)
+    ]
+    self assertRefused: (self places: #{"tempDir" => "/"} mcp: nil)
+    #("home", "home/.claude", "home/.claude/in")
+      do: [:each | self assertRefused: (self places: #{"copyDir" => "{self.root}/{each}"} mcp: nil)]
+
+  testAPlaceThatIsAllowedAndDenied =>
+    self isWindows ifTrue: [^self skip: "no sandbox on Windows"]
+    (File makeSymlink: "{self.root}/link" to: "{self.root}/sessions") unwrap
+    #("sessions", "sessions/", "link", "mcp", "home/.claude", "keys") do: [:each |
+      #("allowRead", "allowWrite") do: [:key |
+        files := #{"denyRead" => #("{self.root}/keys")} at: key put: #("{self.root}/{each}")
+        self assertRefused: (self places: #{"filesystem" => files} mcp: "mcp")
+      ]
+    ]
+    self assertRefused: (self
+      places: #{"filesystem" => #{"denyRead" => #("{self.root}/work")}}
+      mcp: nil
+    )
+
+  testTheCliNeedsAHome =>
+    self isWindows ifTrue: [^self skip: "no sandbox on Windows"]
+    #(#{}, #{"HOME" => nil}, #{"HOME" => ""}, #{"HOME" => "home"})
+      do: [:env | self assertRefused: (self places: #{} env: env mcp: nil)]
+    // An empty CLAUDE_CONFIG_DIR is none, for the CLI too. A relative one is in the workspace.
+    empty := self
+      places: #{}
+      env: #{"HOME" => "{self.root}/home", "CLAUDE_CONFIG_DIR" => ""}
+      mcp: nil
+    self assert: (empty unwrap at: #cli) equals: "{self.root}/home/.claude"
+    self assertRefused: (self
+      places: #{}
+      env: #{"HOME" => "{self.root}/home", "CLAUDE_CONFIG_DIR" => "in"}
+      mcp: nil
+    )
+
+  testTheDirectoryOfThisUser =>
+    self isWindows ifTrue: [^self skip: "no sandbox on Windows"]
+    dir := ClaudePlaces ownDirectory ifNil: [""]
+    self deny: dir =:= ""
+    self assert: (File parentDirectory: dir) equals: (RealPath of: File tempDirectory) unwrap
+    self assert: (OS run: "ls -ld '{dir}' | cut -c1-10") trim equals: "drwx------"
+    self assert: ClaudePlaces ownDirectory equals: dir
+
+  testTheRepositoryOfAWorktree =>
+    self isWindows ifTrue: [^self skip: "no sandbox on Windows"]
+    work := "{self.root}/work"
+    self assert: (ClaudePlaces gitDirectoriesOf: work) equals: #()
+    (File writeAll: "{work}/.git" contents: "gitdir: ../main/.git/worktrees/w\n") unwrap
+    (File writeAll: "{self.root}/main/.git/worktrees/w/commondir" contents: "../..\n") unwrap
+    expected := #("{self.root}/main/.git/worktrees/w", "{self.root}/main/.git")
+    self assert: (ClaudePlaces gitDirectoriesOf: work) equals: expected
+    self assert: (ClaudePlaces gitDirectoriesOf: "{work}/in") equals: expected
+    // The CLI takes some of these too and opens what they name. So the session is refused.
+    good := "gitdir: ../main/.git/worktrees/w"
+    odd := #(
+      "",
+      "gitdir: ",
+      "gitdir: /not/there",
+      "nonsense",
+      good ++ ("" padRight: 6000 with: "\n"),
+      "{good}\n\n",
+      "{good}\nmore\n",
+      "{good} \n",
+      "{good}\r\n",
+      "gitdir:../main/.git/worktrees/w\n",
+      "gitdir:  ../main/.git/worktrees/w\n"
+    )
+    odd do: [:text |
+      (File writeAll: "{work}/.git" contents: text) unwrap
+      self assert: (ClaudePlaces gitDirectoriesOf: work) equals: nil
+      self assertRefused: (self places: #{"readOnly" => true} mcp: nil)
+      // An agent that edits may write there anyway.
+      self assert: (self places: #{"readOnly" => false} mcp: nil) isOk
+    ]
+    (File writeAll: "{work}/.git" contents: good) unwrap
+    self assert: (self places: #{"readOnly" => true} mcp: nil) isOk
+    (File writeAll: "{self.root}/main/.git/worktrees/w/commondir" contents: "../..\nmore\n") unwrap
+    self assertRefused: (self places: #{"readOnly" => true} mcp: nil)
+    // Nobody writes into this pipe.
+    File delete: "{work}/.git"
+    OS run: "mkfifo '{work}/.git'"
+    self assertRefused: (self places: #{"readOnly" => true} mcp: nil)
+    File delete: "{work}/.git"
+    (File makeSymlink: "{work}/.git" to: "{self.root}/main/.git") unwrap
+    self assert: (ClaudePlaces gitDirectoriesOf: work) equals: #("{self.root}/main/.git")
+
+  testAGitFileThatClosesWhatTheSessionNeeds =>
+    self isWindows ifTrue: [^self skip: "no sandbox on Windows"]
+    #("/", self.root, "{self.root}/copy", "{self.root}/sessions") do: [:each |
+      (File writeAll: "{self.root}/work/.git" contents: "gitdir: {each}\n") unwrap
+      self assertRefused: (self
+        places: #{"readOnly" => true, "copyDir" => "{self.root}/copy"}
+        mcp: nil
+      )
+    ]
+
+  testANameThatEndsWithASpace =>
+    self deny: (ClaudePlaces isPlace: "/a/b ")
+    self deny: (ClaudePlaces isPlace: "/a /b")
+    self assert: (ClaudePlaces isPlace: "/a b/c")
+
+  assertRefused: result =>
+    self assert: result isError
+    self assert: (result error startsWith: "sandbox: ")
+    self deny: (result error includesSubstring: self.root)
+
+  places: sandbox mcp: mcp =>
+    self places: sandbox env: #{"HOME" => "{self.root}/home"} mcp: mcp
+
+  places: sandbox env: env mcp: mcp =>
+    ClaudePlaces
+      for: (#{"readOnly" => false, "tempDir" => "{self.root}/sessions"} merge: sandbox)
+      workspace: "{self.root}/work"
+      env: env
+      mcpConfigDir: (mcp isNil ifTrue: [nil] ifFalse: ["{self.root}/{mcp}"])

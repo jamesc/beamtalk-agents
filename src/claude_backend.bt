@@ -1029,7 +1029,8 @@ typed Actor subclass: ClaudeBackend
 
   /// The path is absolute, as the CLI runs in another directory than this node.
   writeMcpConfig: json :: String -> Result(String, Exception) =>
-    dir := self.mcpConfigDir
+    session := self.sandboxSession
+    dir := session isNil ifTrue: [self.mcpConfigDir] ifFalse: [session at: #mcpRoot]
     dir isNil ifTrue: [^PrivateFile write: json]
     (File absolutePath: dir) match: [
       Result ok: path -> PrivateFile write: json in: path;

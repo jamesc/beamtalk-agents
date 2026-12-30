@@ -341,9 +341,9 @@ It needs Claude Code 2.1.345 or later on macOS or Linux, and on Linux `bubblewra
 |---|---|
 | `"readOnly"` | required. `true`: commands can't write in the workspace, and the tools `Write`, `Edit` and `NotebookEdit` are refused. `false`: both can change files there |
 | `"copyDir"` | a directory for a copy of the workspace, in which commands may write. See below |
-| `"tempDir"` | where the session's own directory is made, the temporary directory by default. Choose a short path that commands of nobody else can write in |
+| `"tempDir"` | an existing directory in which the session's own is made, see "Other sessions" below. Choose a short path, and use it for nothing else, as commands can't read anything in it but the session's own |
 | `"allowEnv"` | names of environment variables that commands get, besides the basic ones such as `PATH` and `HOME`. They get no others of the CLI's. The CLI's own keys are refused here |
-| `"filesystem"` | `"allowRead"`, `"denyRead"`, `"allowWrite"` and `"denyWrite"`, each a list of absolute paths without wildcards. Links are resolved at the start. What is denied stays so inside of a place that is allowed |
+| `"filesystem"` | `"allowRead"`, `"denyRead"`, `"allowWrite"` and `"denyWrite"`, each a list of absolute paths without wildcards. Links are resolved at the start. What is denied stays so inside of a place that is allowed, for `Read`, `Write` and `Edit` too |
 | `"network"` | `"allowedDomains"` and `"deniedDomains"`. Without the first, commands reach nothing |
 
 The backend always adds `enabled`, `autoAllowBashIfSandboxed`, `failIfUnavailable`,
@@ -367,6 +367,15 @@ directory. The home directory, the CLI's own directory, other sessions' director
 directory that holds something secret. That includes the temporary directory of the system (`/tmp`), as far as others have left files open
 there. A tool that is installed in the home directory needs `"allowRead"`.
 
+**Other sessions.** Commands and Claude's tools can't read what other sessions of this backend with a
+sandbox have, also of those that start later. If `"tempDir"` is left out, their directories are in
+`ba-<user id>` in the temporary directory, which only this user can open. If another user has made one
+of that name, no session starts: give a `"tempDir"` then. A session *without* a sandbox
+that has `"mcpServers"` writes their keys to the temporary directory of the system, or to its
+`"mcpConfigDir"`. So if there are such sessions too, give them an `"mcpConfigDir"` of their own, and
+give the same one to the sessions with a sandbox. Without it a command that runs already can read
+the keys of a session that starts, and on Linux a command can fail with `bwrap: Can't mkdir`.
+
 **The temporary directory** of a session is its own. `TMPDIR` names it, and it is removed at the end.
 The backend sets `TMPDIR`, `CLAUDE_CODE_TMPDIR` and `CLAUDE_ENV_FILE`, whatever `"env"` says.
 
@@ -384,6 +393,16 @@ outside of the sandbox, git included, as a `.git` directory can name programs.
 **Questions.** Those about Bash are answered with yes, as the command is in the sandbox. What
 `"disallowedTools"` names is refused also then. Before the sandbox is confirmed every question is
 refused, and with `"askPermission"` you aren't asked. All others go the way they go without a sandbox.
+
+**Directories that don't go together** are refused with `invalid_option`: `"tempDir"` or
+`"mcpConfigDir"` in the workspace or the copy, the workspace or the copy with the CLI's own directory in
+it (so your home directory can't be a workspace) or the other way round, and one place that is both
+allowed and denied. The CLI has to get `HOME`.
+
+**Git.** In a linked worktree or a submodule, Claude Code lets commands write in the `.git` directory of
+the main repository, which a commit needs. With `"readOnly" => true` the backend closes it for
+writing, and refuses a workspace whose file `.git` isn't as git writes it or names a directory that
+isn't there. With `false` a command can move the main repository's branches.
 
 What the sandbox doesn't cover:
 

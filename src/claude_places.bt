@@ -1,0 +1,204 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// ClaudePlaces — the directories of a session of ClaudeSandbox as real paths, and whether they go
+/// together. For reading, the CLI's rule for the deeper place wins, and for the same place the one
+/// that allows it. For writing, what denies wins. So a place that has to be closed can't be an open
+/// one, nor be in it: there the CLI's own tools, which run outside of the sandbox, could read it.
+internal typed Object subclass: ClaudePlaces
+
+  /// The places for the config value `sandbox`:
+  /// - `#workspace`, and `#copies`, a list with "copyDir" or nothing,
+  /// - `#root`, where the directories of the sessions are made,
+  /// - `#mcpRoot`, where the files for `--mcp-config` are written,
+  /// - `#cli`: the CLI's directory, and `#cliFiles`: that and its file in the home directory,
+  /// - `#files`: the lists of "filesystem",
+  /// - `#git`: for an agent that only reads, git's directories of the workspace that are elsewhere.
+  ///
+  /// `env` has all variables that the CLI will get. The error is a text without values.
+  class for: sandbox :: Dictionary
+      workspace: workspacePath :: String
+      env: env :: Dictionary
+      mcpConfigDir: mcpConfigDir :: String | Nil -> Result(Dictionary, String) =>
+    workspace := (RealPath of: workspacePath) valueOr: ""
+    (self isPlace: workspace)
+      ifFalse: [^Result error: "the path of the workspace must be {self placeWords}"]
+    copyDir := sandbox at: "copyDir" ifAbsent: [nil]
+    copy := copyDir isNil ifTrue: [nil] ifFalse: [self directory: copyDir]
+    (copyDir isNil or: [copy notNil])
+      ifFalse: [^Result error: "sandbox: copyDir must be a directory that is there"]
+    copies :: List(String) := copy isNil ifTrue: [#()] ifFalse: [#(copy)]
+    (copies anySatisfy: [:each | (self is: each in: workspace) or: [self is: workspace in: each]])
+      ifTrue: [^Result error: "sandbox: copyDir and the workspace can't be in one another"]
+    tempDir := sandbox at: "tempDir" ifAbsent: [nil]
+    root := tempDir isNil ifTrue: [self ownDirectory] ifFalse: [self directory: tempDir]
+    root isNil ifTrue: [
+      ^Result error: (tempDir isNil
+        ifTrue: ["sandbox: no private directory could be made, so give a tempDir"]
+        ifFalse: ["sandbox: tempDir must be a directory that is there"]
+      )
+    ]
+    mcpRoot := mcpConfigDir isNil ifTrue: [root] ifFalse: [self directory: mcpConfigDir]
+    mcpRoot isNil
+      ifTrue: [^Result error: "mcpConfigDir must be a directory that is there, for a sandbox"]
+    home := env at: "HOME" ifAbsent: [nil] |> ifNil: [""]
+    (home startsWith: "/") ifFalse: [
+      ^Result error: "sandbox: the CLI needs HOME, an absolute path, to know what to close"
+    ]
+    cli := self cliDirectory: home env: env workspace: workspace
+    cliFiles := #(cli, (RealPath of: "{home}/.claude.json") valueOr: "")
+    files := self realFiles: (sandbox at: "filesystem" ifAbsent: [nil] |> ifNil: [#{}])
+    (files isNil or: [(cliFiles allSatisfy: [:each | self isPlace: each]) not]) ifTrue: [
+      ^Result error: "sandbox: a path in filesystem, HOME or CLAUDE_CONFIG_DIR can't be used"
+    ]
+    git := (ClaudeSandbox isReadOnly: sandbox)
+      ifTrue: [self gitDirectoriesOf: workspace]
+      ifFalse: [#()]
+    git isNil ifTrue: [
+      ^Result error: "sandbox: the file .git of the workspace, or commondir in the directory it names, isn't as git writes it"
+    ]
+    places := #{
+      #git => git,
+      #workspace => workspace,
+      #copies => copies,
+      #root => root,
+      #mcpRoot => mcpRoot,
+      #cli => cli,
+      #cliFiles => cliFiles,
+      #files => files
+    }
+    problem := self problemIn: places
+    problem isNil ifTrue: [Result ok: places] ifFalse: [Result error: problem]
+
+  /// Why the `places` don't go together, or nil.
+  class problemIn: places :: Dictionary -> String | Nil =>
+    copies :: List(String) := places at: #copies
+    open := #(places at: #workspace) ++ copies
+    made :: List(String) := #(places at: #root, places at: #mcpRoot)
+    (made anySatisfy: [:each | each =:= "/" or: [open anySatisfy: [:one | self is: each in: one]]])
+      ifTrue: [^"sandbox: tempDir and mcpConfigDir can't be /, nor in the workspace or copyDir"]
+    cli :: String := places at: #cli
+    (open anySatisfy: [:each | (self is: each in: cli) or: [self is: cli in: each]]) ifTrue: [
+      ^"sandbox: the workspace and copyDir can't have the CLI's own directory in them, nor be in it"
+    ]
+    // Such a file .git would close what the session needs.
+    git :: List(String) := places at: #git
+    needed := #(places at: #root) ++ copies
+    (git anySatisfy: [:each | needed anySatisfy: [:one | self is: one in: each]]) ifTrue: [
+      ^"sandbox: tempDir and copyDir can't be in a directory that the workspace's file .git names"
+    ]
+    files :: Dictionary := places at: #files
+    cliFiles :: List(String) := places at: #cliFiles
+    closed := made ++ cliFiles ++ (self listAt: "denyRead" in: files)
+    allowed := open ++ (self listAt: "allowRead" in: files) ++ (self listAt: "allowWrite" in: files)
+    (allowed
+      anySatisfy: [:each | closed anySatisfy: [:one | (self folded: one) =:= (self folded: each)]]
+    )
+      ifTrue: ["sandbox: a place can't be both allowed and denied. tempDir, mcpConfigDir and the CLI's own directory are always denied"]
+      ifFalse: [nil]
+
+  class listAt: key :: String in: given :: Dictionary -> List(String) =>
+    (given at: key ifAbsent: [nil]) match: [
+      list :: List -> list;
+      _ -> #()
+    ]
+
+  /// Can `path` be used in the settings? On Linux the CLI ignores most wildcards there without a
+  /// word. A name that ends with a space would stay open to the CLI's own tools.
+  class isPlace: path :: String -> Boolean =>
+    (path matchesRegex: "\\A/[^*?\\[\\]'\\\\\\x00-\\x1f]*\\z")
+      and: [(path matchesRegex: "/\\.\\.?(/|\\z)| (/|\\z)") not]
+
+  class placeWords -> String =>
+    "an absolute path without wildcards, quotes, backslashes, '.', '..' and names that end with a space"
+
+  /// The lists of "filesystem" with real paths, as a rule for a link need not hold for what it
+  /// leads to. Nil if one can't be told or used.
+  class realFiles: files :: Dictionary -> Dictionary | Nil =>
+    real := #{}
+    files keys do: [:key :: String |
+      paths := (self listAt: key in: files) collect: [:each | (RealPath of: each) valueOr: ""]
+      (paths allSatisfy: [:each | self isPlace: each]) ifFalse: [^nil]
+      real := real at: key put: paths
+    ]
+    real
+
+  /// The real path of the directory `path`. Nil if there is none, or if it can't be used in the
+  /// settings.
+  class directory: path :: String -> String | Nil =>
+    real := (RealPath of: path) valueOr: ""
+    ((self isPlace: real) and: [File isDirectory: real]) ifTrue: [real] ifFalse: [nil]
+
+  /// The directory for the sessions of this user if the config names none: `ba-<user id>` in the
+  /// temporary directory. It can be closed to commands as a whole. A session that starts later is
+  /// then closed to those that run already. Nil if it isn't this user's own.
+  class ownDirectory -> String | Nil =>
+    base := self directory: File tempDirectory
+    user := "{(Erlang os) cmd: "id -u"}" trim
+    (base isNil or: [(user matchesRegex: "\\A[0-9]+\\z") not]) ifTrue: [^nil]
+    dir := "{base}/ba-{user}"
+    File mkdir: dir
+    isOwn := Result tryDo: [
+      // Someone else may have made it, or a link in its place.
+      ((File entryType: dir) unwrap =:= #directory
+        and: [(PrivateFile ownerOf: dir) =:= user asInteger]
+      )
+        and: [
+          PrivateFile close: dir mode: 8r700
+          true
+        ]
+    ]
+    (isOwn valueOr: false) =:= true ifTrue: [dir] ifFalse: [nil]
+
+  /// Is `path` the directory `dir`, or in it? Both are real paths.
+  class is: path :: String in: dir :: String -> Boolean =>
+    (self folded: path) =:= (self folded: dir)
+      or: [dir =:= "/" or: [(self folded: path) startsWith: (self folded: dir) ++ "/"]]
+
+  /// `path` to compare it with others: on macOS upper and lower case are mostly the same.
+  class folded: path :: String -> String =>
+    {_, name} := Erlang os type
+    name =:= #darwin ifTrue: [path lowercase] ifFalse: [path]
+
+  /// Where the CLI keeps its sign-in and what was said in all sessions.
+  class cliDirectory: home :: String
+      env: env :: Dictionary
+      workspace: workspace :: String -> String =>
+    given := env at: "CLAUDE_CONFIG_DIR" ifAbsent: [nil] |> ifNil: [""]
+    path := given =:= "" ifTrue: ["{home}/.claude"] ifFalse: [given]
+    absolute := (path startsWith: "/") ifTrue: [path] ifFalse: ["{workspace}/{path}"]
+    (RealPath of: absolute) valueOr: ""
+
+  /// The directories of git that belong to `workspace` but are elsewhere, as for a linked worktree
+  /// or a submodule. The CLI lets commands write in them. Nil if the files that name them aren't
+  /// just as git writes them: the CLI may read such a file in another way.
+  class gitDirectoriesOf: workspace :: String -> List(String) | Nil =>
+    here := workspace
+    [(File entryType: "{here}/.git") isOk or: [here =:= "/"]]
+      whileFalse: [here := File parentDirectory: here]
+    (File entryType: "{here}/.git") match: [
+      Result ok: #directory -> #();
+      Result ok: #file -> self linkedBy: "{here}/.git" from: here;
+      Result ok: _ -> (self directory: "{here}/.git") ifNotNil: [:real | #(real)];
+      Result error: _ -> #()
+    ]
+
+  class linkedBy: file :: String from: dir :: String -> List(String) | Nil =>
+    own := self place: "gitdir: " in: file from: dir
+    own isNil ifTrue: [^nil]
+    (File entryType: "{own}/commondir") isError ifTrue: [^#(own)]
+    main := self place: "" in: "{own}/commondir" from: own
+    main isNil ifTrue: [nil] ifFalse: [#(own, main)]
+
+  /// The directory that the only line of the file `path` names after `prefix`, or nil.
+  class place: prefix :: String in: path :: String from: dir :: String -> String | Nil =>
+    // Reading something else, such as a pipe, could take forever.
+    isSmall := ((File entryType: path) valueOr: #other) =:= #file
+      and: [((File size: path) valueOr: 5000) < 5000]
+    isSmall ifFalse: [^nil]
+    text := (File readAll: path) valueOr: ""
+    ((text startsWith: prefix) and: [text matchesRegex: "\\A[^\\x00-\\x1f]+\\n?\\z"])
+      ifFalse: [^nil]
+    named := (text drop: prefix size) replaceAll: "\n" with: ""
+    (named =:= "" or: [(named =:= named trim) not]) ifTrue: [^nil]
+    self directory: ((named startsWith: "/") ifTrue: [named] ifFalse: ["{dir}/{named}"])
