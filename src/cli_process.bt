@@ -76,7 +76,7 @@ Object subclass: CliProcess
 
   /// The error for `e`, with which a program could not be started: "not_found" only if
   /// there is no such program, else "cannot_start". Its `reason` is that of `e`.
-  class failure: e :: Error
+  class failure: e :: Exception
       errorClass: errorClass :: ClaudeError class | CodexError class | DuoError class
       -> AgentError =>
     given := e reason
