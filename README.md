@@ -382,7 +382,8 @@ Tell the agent where the copy is. What is in it afterwards is the agent's work: 
 outside of the sandbox, git included, as a `.git` directory can name programs.
 
 **Questions.** Those about Bash are answered with yes, as the command is in the sandbox. What
-`"disallowedTools"` names is refused also then. All others go the way they go without a sandbox.
+`"disallowedTools"` names is refused also then. Before the sandbox is confirmed every question is
+refused, and with `"askPermission"` you aren't asked. All others go the way they go without a sandbox.
 
 What the sandbox doesn't cover:
 

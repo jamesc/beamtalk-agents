@@ -1563,6 +1563,16 @@ typed Actor subclass: ClaudeBackend
       d :: Dictionary -> d;
       _ -> #{}
     ]
+    (self.sandbox isNil or: [self.sandboxConfirmed]) ifFalse: [
+      // Nothing is allowed before the sandbox is confirmed, and nobody can be asked: `startSession`
+      // still runs, and this actor would take an answer only after it.
+      Logger warn: "claude asked before its sandbox was confirmed, denying"
+      self sendJson: (ClaudeBackend
+        denyResponse: requestId
+        message: "The session is still starting. Nothing is allowed before its sandbox is on."
+      )
+      ^self emitDenied: toolName toolUseId: toolUseId input: input
+    ]
     toolName =:= "AskUserQuestion" ifTrue: [
       Logger warn: "claude requires user input, failing turn"
       self sendJson: (ClaudeBackend

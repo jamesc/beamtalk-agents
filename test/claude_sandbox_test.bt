@@ -244,6 +244,29 @@ TestCase subclass: ClaudeSandboxTest
     self assert: (answer at: "behavior") equals: "allow"
     self assert: (answer at: "updatedInput") equals: #{"command" => "for f in a; do cat $f; done"}
 
+  testAQuestionBeforeTheSandboxIsConfirmedIsRefused =>
+    self isWindows ifTrue: [^self skip: "no sandbox on Windows"]
+    config := self reading at: "askPermission" put: true
+      |> at: "allowedTools" put: #("Bash", "WebFetch")
+    #("Bash", "WebFetch", "Write", "AskUserQuestion") do: [:tool |
+      ask := self ask: tool input: #{"command" => "make"}
+      // At boot, and between the question about the sandbox and its answer.
+      #(
+        #{#boot => #(ask), #turn => #(self done)},
+        #{#probe => #(ask) ++ (FakeClaude sandboxOn: #{}), #turn => #(self done)}
+      )
+        do: [:script |
+          ran := self run: script config: config
+          // It doesn't wait for an answer that can't come.
+          self assert: (ran at: #opened) isOk
+          self assert: (ran at: #outcome) isOk
+          self assert: ((self answerIn: ran) at: "behavior") equals: "deny"
+          methods := (ran at: #events) collect: [:event | event at: "method"]
+          self assert: (methods includes: "permission_denied")
+          self deny: (methods includes: "permission_request")
+        ]
+    ]
+
   testWithoutASandboxItIsRefusedAsBefore =>
     answer := self answerTo: "Bash" input: #{"command" => "make"} config: #{}
     self assert: (answer at: "behavior") equals: "deny"
@@ -294,12 +317,17 @@ TestCase subclass: ClaudeSandboxTest
 
   /// What the fake CLI is answered when it asks about `tool` in a turn.
   answerTo: tool input: input config: config =>
-    ask := Json generate: #{
+    ask := self ask: tool input: input
+    self answerIn: (self run: #{#turn => #(ask), #answered => #(self done)} config: config)
+
+  ask: tool input: input =>
+    Json generate: #{
       "type" => "control_request",
       "request_id" => "ask-1",
       "request" => #{"subtype" => "can_use_tool", "tool_name" => tool, "input" => input}
     }
-    ran := self run: #{#turn => #(ask), #answered => #(self done)} config: config
+
+  answerIn: ran =>
     line := (ran at: #stdin) lines detect: [:each | each includesSubstring: "ask-1"]
     said :: Dictionary := (Json parse: line) unwrap
     response :: Dictionary := said at: "response"
