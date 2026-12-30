@@ -5,7 +5,8 @@
 /// makes the settings for the CLI (`--settings`) and a directory for the session, and says whether
 /// the CLI has confirmed that its sandbox is on.
 ///
-/// The directory is `ba-<random>` in "tempDir", closed to other users:
+/// The directory is `ba-<random>` in "tempDir", or in a private one of this user (see
+/// ClaudePlaces). It is closed to other users:
 /// - `t`: the temporary directory of the session's commands. They can write there.
 /// - `env.sh`: read by the shell of each command. It sets `TMPDIR`, as the CLI takes another
 ///   one, shared between sessions, if the path is longer than about 34 characters.
@@ -82,9 +83,10 @@ internal typed Object subclass: ClaudeSandbox
       ifTrue: [^"sandbox needs readOnly: true if the agent may only read, else false"]
     #("copyDir", "tempDir") do: [:key |
       path := sandbox at: key ifAbsent: [nil]
-      (path isNil or: [self isPlace: path]) ifFalse: [^"sandbox: {key} must be {self placeWords}"]
+      (path isNil or: [ClaudePlaces isPlace: path])
+        ifFalse: [^"sandbox: {key} must be {ClaudePlaces placeWords}"]
     ]
-    names := self listAt: "allowEnv" in: sandbox
+    names := ClaudePlaces listAt: "allowEnv" in: sandbox
     (names anySatisfy: [:name | self keyNames includes: name])
       ifTrue: [^"sandbox: allowEnv can't have the CLI's own keys"]
     nil
@@ -99,8 +101,8 @@ internal typed Object subclass: ClaudeSandbox
     problem := self problemIn: files called: "sandbox: filesystem" fixed: #{} types: types
     problem isNil ifFalse: [^problem]
     keys do: [:key |
-      ((self listAt: key in: files) allSatisfy: [:each | self isPlace: each])
-        ifFalse: [^"sandbox: each path in {key} must be {self placeWords}"]
+      ((ClaudePlaces listAt: key in: files) allSatisfy: [:each | ClaudePlaces isPlace: each])
+        ifFalse: [^"sandbox: each path in {key} must be {ClaudePlaces placeWords}"]
     ]
     nil
 
@@ -142,25 +144,12 @@ internal typed Object subclass: ClaudeSandbox
     ]
     nil
 
-  class listAt: key :: String in: given :: Dictionary -> List(String) =>
-    (given at: key ifAbsent: [nil]) match: [
-      list :: List -> list;
-      _ -> #()
-    ]
-
-  /// Can `path` be used in the settings? On Linux the CLI ignores most wildcards there without a
-  /// word.
-  class isPlace: path :: String -> Boolean =>
-    (path matchesRegex: "\\A/[^*?\\[\\]'\\x00-\\x1f]*\\z")
-      and: [(path matchesRegex: "/\\.\\.?(/|\\z)") not]
-
-  class placeWords -> String => "an absolute path without wildcards, quotes, '.' and '..'"
-
   // --- A session ---
 
   /// Makes the directory of a session. Answers
   /// - `#dir`: its path,
   /// - `#mark`: the value of `markName`,
+  /// - `#mcpRoot`: where the file for `--mcp-config` has to be written,
   /// - `#env`: the `env` to start the CLI with, and
   /// - `#settings`: the settings for the CLI.
   ///
@@ -171,21 +160,19 @@ internal typed Object subclass: ClaudeSandbox
       env: env :: Dictionary
       inherited: inherited :: Dictionary
       mcpConfigDir: mcpConfigDir :: String | Nil -> Result(Dictionary, String) =>
-    root := (self realPlace: (sandbox at: "tempDir" ifAbsent: [nil]) or: File tempDirectory)
-    root isNil ifTrue: [^Result error: "sandbox: tempDir must be a directory that is there"]
-    workspace := (RealPath of: workspacePath) valueOr: workspacePath
-    // The text goes into the settings, where a wildcard would mean something.
-    (self isPlace: workspace)
-      ifFalse: [^Result error: "the path of the workspace must be {self placeWords}"]
-    (self is: root in: workspace)
-      ifTrue: [^Result error: "sandbox: tempDir can't be in the workspace"]
-    copy :: String | Nil := nil
-    (sandbox at: "copyDir" ifAbsent: [nil]) isNil ifFalse: [
-      copy := self realPlace: (sandbox at: "copyDir") or: ""
-      copy isNil ifTrue: [^Result error: "sandbox: copyDir must be a directory that is there"]
-      ((self is: copy in: workspace) or: [self is: workspace in: copy])
-        ifTrue: [^Result error: "sandbox: copyDir and the workspace can't be in one another"]
-    ]
+    found := ClaudePlaces
+      for: sandbox
+      workspace: workspacePath
+      env: (inherited merge: env)
+      mcpConfigDir: mcpConfigDir
+    found isError ifTrue: [^Result error: found error]
+    places := found unwrap
+    workspace :: String := places at: #workspace
+    copies :: List(String) := places at: #copies
+    root :: String := places at: #root
+    files :: Dictionary := places at: #files
+    cliFiles :: List(String) := places at: #cliFiles
+    isReadOnly := self isReadOnly: sandbox
     mark := Uuid v4 asString
     made := self makeDirectoryIn: root mark: mark
     made isError
@@ -194,36 +181,32 @@ internal typed Object subclass: ClaudeSandbox
     // Best effort: what is left over must not fail this session.
     Result tryDo: [self sweep: root owner: (PrivateFile ownerOf: dir)]
     temporary := "{dir}/t"
-    configDir := self configDirIn: (inherited merge: env) workspace: workspace
-    mcpRoot := (RealPath of: (mcpConfigDir ifNil: [File tempDirectory])) valueOr: root
-    files := self realFiles: (sandbox at: "filesystem" ifAbsent: [nil] |> ifNil: [#{}])
-    files isNil
-      ifTrue: [^self refuse: dir because: "sandbox: a path in filesystem can't be resolved"]
-    copies := copy isNil ifTrue: [#()] ifFalse: [#(copy)]
-    open := #(workspace) ++ copies
-    denyWrite := (self isReadOnly: sandbox) ifTrue: [#(workspace)] ifFalse: [#()]
-    // Other sessions' directories, and their files with the keys of MCP servers.
-    others := #(
-      self closing: root called: "ba-*" given: (sandbox at: "tempDir" ifAbsent: [nil]) for: open,
-      self closing: mcpRoot called: "beamtalk-agents-*" given: mcpConfigDir for: open
-    )
+    // Without an mcpConfigDir, sessions without a sandbox write the keys of MCP servers there.
+    others := mcpConfigDir isNil
+      ifTrue: [#("{(RealPath of: File tempDirectory) valueOr: root}/beamtalk-agents-*")]
+      ifFalse: [#()]
+    given := ClaudePlaces listAt: "denyRead" in: files
+    keptAsIs := ClaudePlaces listAt: "denyWrite" in: files
     filesystem := #{
-      "allowRead" => #(workspace, dir) ++ copies ++ (self listAt: "allowRead" in: files),
-      "denyRead" => others ++ configDir ++ (self listAt: "denyRead" in: files),
-      "allowWrite" => #(temporary) ++ copies ++ (self listAt: "allowWrite" in: files),
+      "allowRead" => #(workspace, dir) ++ copies ++ (ClaudePlaces listAt: "allowRead" in: files),
+      "denyRead" => #(root, places at: #mcpRoot) ++ others ++ cliFiles ++ given,
+      "allowWrite" => #(temporary) ++ copies ++ (ClaudePlaces listAt: "allowWrite" in: files),
       // "allowWrite" can name a directory with these in it.
-      "denyWrite" => denyWrite ++ #("{dir}/env.sh", "{dir}/owner")
-        ++ (configDir select: [:each | File isDirectory: each])
-        ++ (self listAt: "denyWrite" in: files)
+      "denyWrite" => #("{dir}/env.sh", "{dir}/owner")
+        ++ (isReadOnly
+          ifTrue: [#(workspace) ++ (ClaudePlaces gitDirectoriesOf: workspace)]
+          ifFalse: [#()]
+        ) ++ (cliFiles select: [:each | File isDirectory: each]) ++ keptAsIs
     }
+    open := #(workspace, temporary) ++ copies
     network := sandbox at: "network" ifAbsent: [nil] |> ifNil: [#{}]
     domains :: Dictionary := #{
-      "allowedDomains" => (self listAt: "allowedDomains" in: network),
-      "deniedDomains" => (self listAt: "deniedDomains" in: network)
+      "allowedDomains" => (ClaudePlaces listAt: "allowedDomains" in: network),
+      "deniedDomains" => (ClaudePlaces listAt: "deniedDomains" in: network)
     }
     closed := self
       closedNames: (inherited merge: env) keys
-      open: (self listAt: "allowEnv" in: sandbox)
+      open: (ClaudePlaces listAt: "allowEnv" in: sandbox)
     settings := #{
       "sandbox" => (self fixed merge: #{
         "filesystem" => filesystem,
@@ -236,6 +219,8 @@ internal typed Object subclass: ClaudeSandbox
       // For the CLI's own tools, which run outside of the sandbox. The first also closes the home
       // directory to commands.
       "permissions" => #{
+        "deny" => (self toolRules: others ++ given in: open names: #("Read", "Edit"))
+          ++ (self toolRules: keptAsIs in: #("/") names: #("Edit")),
         "blockReadsOutsideWorkingDirectories" => true,
         "blockWritesOutsideWorkingDirectories" => true,
         "additionalDirectories" => #(temporary) ++ copies
@@ -250,55 +235,18 @@ internal typed Object subclass: ClaudeSandbox
     Result ok: #{
       #dir => dir,
       #mark => mark,
+      #mcpRoot => (places at: #mcpRoot),
       #env => ((self withoutOddNames: env inherited: inherited) merge: own),
       #settings => settings
     }
 
-  /// What closes the directories in `root` whose names match `pattern`: all of `root` if the caller
-  /// has `given` it. With a pattern the CLI on Linux looks for them before each command, and the
-  /// command fails if a session that ends removes one just then. A place in `open` stays open.
-  class closing: root :: String
-      called: pattern :: String
-      given: given :: Object
-      for: open :: List(String) -> String =>
-    (given isNil or: [open anySatisfy: [:each | self is: root in: each]])
-      ifTrue: ["{root}/{pattern}"]
-      ifFalse: [root]
-
-  class refuse: dir :: String because: problem :: String -> Result(Dictionary, String) =>
-    self remove: dir
-    Result error: problem
-
-  /// The lists of "filesystem" with real paths, as a rule for a link need not hold for what it
-  /// leads to. Nil if one can't be told or used.
-  class realFiles: files :: Dictionary -> Dictionary | Nil =>
-    real := #{}
-    files keys do: [:key :: String |
-      paths := (self listAt: key in: files) collect: [:each | (RealPath of: each) valueOr: ""]
-      (paths allSatisfy: [:each | self isPlace: each]) ifFalse: [^nil]
-      real := real at: key put: paths
-    ]
-    real
-
-  /// The real path of the directory `path`, or of `other` if that is nil. Nil if there is none, or
-  /// if it can't be used in the settings.
-  class realPlace: path :: String | Nil or: other :: String -> String | Nil =>
-    real := (RealPath of: (path ifNil: [other])) valueOr: ""
-    ((self isPlace: real) and: [File isDirectory: real]) ifTrue: [real] ifFalse: [nil]
-
-  /// Is `path` the directory `dir`, or in it? Both are real paths.
-  class is: path :: String in: dir :: String -> Boolean =>
-    path =:= dir or: [dir =:= "/" or: [path startsWith: dir ++ "/"]]
-
-  /// Where the CLI keeps its sign-in and what was said in all sessions, as a list, which is empty
-  /// if `env` doesn't say.
-  class configDirIn: env :: Dictionary workspace: workspace :: String -> List(String) =>
-    home := env at: "HOME" ifAbsent: [nil]
-    given := env at: "CLAUDE_CONFIG_DIR" ifAbsent: [nil]
-      |> ifNil: [home isNil ifTrue: [nil] ifFalse: ["{home}/.claude"]]
-    given isNil ifTrue: [^#()]
-    path := (given startsWith: "/") ifTrue: [given] ifFalse: ["{workspace}/{given}"]
-    #((RealPath of: path) valueOr: path)
+  /// Rules that keep the CLI's own tools `names` from those `places` that are in one of `open`. The
+  /// others are closed to the tools anyway.
+  class toolRules: places :: List(String)
+      in: open :: List(String)
+      names: names :: List(String) -> List(String) =>
+    inside := places select: [:place | open anySatisfy: [:dir | ClaudePlaces is: place in: dir]]
+    names flatMap: [:name | inside flatMap: [:place | #("{name}(/{place})", "{name}(/{place}/**)")]]
 
   /// The names of the variables that commands don't get, out of those that the CLI has.
   class closedNames: names :: List open: open :: List(String) -> List(String) =>
@@ -330,7 +278,12 @@ internal typed Object subclass: ClaudeSandbox
     lines
       inject: #{}
       into: [:all :: Dictionary :entry :: Object |
-        line := "{Erlang unicode characters_to_binary: entry}"
+        line := (Erlang unicode) characters_to_binary: entry
+          |> match: [
+            // What can't be decoded comes after the name.
+            {_, good, _} -> good asStringUnchecked;
+            all -> all asStringUnchecked
+          ]
         name := (line splitOn: "=") first
         // On Windows there are names that begin with "=".
         name =:= "" ifTrue: [all] ifFalse: [all at: name put: (line drop: name size + 1)]

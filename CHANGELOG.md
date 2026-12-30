@@ -8,8 +8,6 @@
   without a question. The session doesn't start unless the CLI confirms it. Each session has a
   temporary directory of its own, and what its commands left running ends with it. Without the key
   nothing changes. The README has the keys, under "Commands in a sandbox" (BT-7530).
-- For several sessions at once, give `"tempDir"` and `"mcpConfigDir"` directories of their own: on
-  Linux a command can fail otherwise when another session ends.
 - The error kind `sandbox_unavailable` in `ClaudeError`.
 
 ### Changed

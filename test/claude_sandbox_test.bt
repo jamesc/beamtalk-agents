@@ -86,6 +86,7 @@ TestCase subclass: ClaudeSandboxTest
     permissions :: Dictionary := settings at: "permissions"
     self assert: (permissions at: "blockReadsOutsideWorkingDirectories")
     self assert: (permissions at: "blockWritesOutsideWorkingDirectories")
+    self assert: (permissions at: "deny") equals: #()
     // The directory of its own: in use while the session ran, and gone after it.
     writable :: List(String) := files at: "allowWrite"
     temporary := writable first
@@ -94,25 +95,23 @@ TestCase subclass: ClaudeSandboxTest
     self deny: (File exists: temporary)
     self deny: (File exists: (File parentDirectory: temporary))
 
-  testPathsAreResolved =>
+  testVariablesOfThisNodeAreClosedToo =>
     self isWindows ifTrue: [^self skip: "no sandbox on Windows"]
-    base := (RealPath of: (File absolutePath: "target/bt-test-tmp/sandbox-links") unwrap) unwrap
-    (File mkdirAll: "{base}/keys") unwrap
-    (File makeSymlink: "{base}/link" to: "{base}/keys") unwrap
-    files := #{"denyRead" => #("{base}/link/", "{base}//not-there/x")}
-    real := ClaudeSandbox realFiles: files
-    File deleteAll: base
-    self assert: real equals: #{"denyRead" => #("{base}/keys", "{base}/not-there/x")}
-
-  testADirectoryThatIsGivenIsClosedAsAWhole =>
-    closing := [:root :given |
-      ClaudeSandbox closing: root called: "ba-*" given: given for: #("/w", "/c")
-    ]
-    self assert: (closing value: "/tmp" value: nil) equals: "/tmp/ba-*"
-    self assert: (closing value: "/srv/t" value: "/srv/t") equals: "/srv/t"
-    // The workspace stays readable.
-    self assert: (closing value: "/w" value: "/w") equals: "/w/ba-*"
-    self assert: (closing value: "/w/t" value: "/w/t") equals: "/w/t/ba-*"
+    self assert: (ClaudeSandbox nodeVariables at: "PATH") equals: (System getEnv: "PATH")
+    names := #("BT_TEST_PLANTED_TOKEN", "BT_TEST_LET_THROUGH")
+    names do: [:name | Erlang os putenv: name value: "secret=value"]
+    ran := self
+      run: #{#turn => #(self done)}
+      config: #{"sandbox" => #{"readOnly" => true, "allowEnv" => #("BT_TEST_LET_THROUGH")}}
+    names do: [:name | Erlang os unsetenv: name]
+    self assert: (ran at: #opened) isOk
+    argv := ran at: #argv
+    text := argv at: (argv indexOf: "--settings") + 1
+    self assert: (text includesSubstring: """BT_TEST_PLANTED_TOKEN""")
+    self deny: (text includesSubstring: "BT_TEST_LET_THROUGH")
+    self deny: (text includesSubstring: "secret=value")
+    // The CLI itself has it.
+    self assert: ((ran at: #env) includesSubstring: "BT_TEST_PLANTED_TOKEN=secret=value")
 
   testAnAgentThatEditsKeepsItsTools =>
     settings := ClaudeBackend settingsFrom: #{
