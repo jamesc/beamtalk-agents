@@ -1550,7 +1550,8 @@ typed Actor subclass: ClaudeBackend
 
   /// Answers a `can_use_tool` prompt per the configured policy, then
   /// continues streaming (nil) — except AskUserQuestion, which needs a
-  /// human: deny it and end the turn like CodexClient does.
+  /// human: deny it and end the turn like CodexClient does. Before a sandbox
+  /// that was asked for is confirmed, all are denied, and there is no turn to end.
   handlePermissionAsk: request :: Dictionary
       requestId: requestId :: String -> Result(Dictionary, AgentError) | Nil =>
     // `tool_name` / `input` may be missing or null; either takes the default.
