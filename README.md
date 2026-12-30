@@ -358,7 +358,8 @@ its `"threadId"` is known at once and `"confirmed"` is true. If the CLI doesn't 
 `"readTimeoutMs"`, says no, or is too old, the start fails with the kind `sandbox_unavailable` and
 the reason. A session whose CLI takes it back later is stopped with the same error. To ask, the
 backend sends the CLI's local command `/cost`. No model is called for it, but a note of it stays in
-the conversation.
+the conversation. `"readTimeoutMs"`, 5 s by default, covers the start and this answer together: give it
+more on a slow machine, and the call to `startSession` more than that.
 
 **What a command can read** is the system, the workspace, the copy and the session's own temporary
 directory. The home directory, the CLI's own directory, other sessions' directories and what
