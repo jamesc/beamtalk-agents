@@ -35,7 +35,7 @@ jobs:
             version=0.11.2
             name="beamtalk-$version-windows-x86_64.zip"
             curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name" "https://github.com/jamesc/beamtalk/releases/download/v$version/$name"
-            unzip -qo "$RUNNER_TEMP/$name" -d "$HOME/beamtalk"
+            7z x -y -bso0 "-o$(cygpath -w "$HOME/beamtalk")" "$(cygpath -w "$RUNNER_TEMP/$name")"
             bin="$HOME/beamtalk/beamtalk-$version/bin"
             cygpath -w "$bin" >> "$GITHUB_PATH"
             export PATH="$bin:$PATH"
