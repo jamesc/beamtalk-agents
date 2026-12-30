@@ -7,7 +7,8 @@
 - `ClaudeBackend` has a config key `"sandbox"`: the agent's commands run in Claude Code's own sandbox,
   without a question. The session doesn't start unless the CLI confirms it. Each session has a
   temporary directory of its own, and what its commands left running ends with it. Without the key
-  nothing changes. The README has the keys, under "Commands in a sandbox" (BT-7530).
+  nothing changes. The README has the keys, under "Commands in a sandbox" (BT-7530). It also says
+  which directories are refused, what holds for git worktrees, and when to give `"mcpConfigDir"`.
 - The error kind `sandbox_unavailable` in `ClaudeError`.
 
 ### Changed

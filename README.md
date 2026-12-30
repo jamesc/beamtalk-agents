@@ -397,8 +397,9 @@ refused, and with `"askPermission"` you aren't asked. All others go the way they
 
 **Directories that don't go together** are refused with `invalid_option`: `"tempDir"` or
 `"mcpConfigDir"` in the workspace or the copy, the workspace or the copy with the CLI's own directory in
-it (so your home directory can't be a workspace) or the other way round, and one place that is both
-allowed and denied. The CLI has to get `HOME`.
+it (so your home directory can't be a workspace) or the other way round, one place that is both
+allowed and denied, and, for an agent that only reads, `"tempDir"` or `"copyDir"` in a directory that the
+workspace's file `.git` names. The CLI has to get `HOME`.
 
 **Git.** In a linked worktree or a submodule, Claude Code lets commands write in the `.git` directory of
 the main repository, which a commit needs. With `"readOnly" => true` the backend closes it for

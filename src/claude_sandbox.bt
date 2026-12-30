@@ -240,7 +240,8 @@ internal typed Object subclass: ClaudeSandbox
     }
 
   /// Rules that keep the CLI's own tools `names` from those `places` that are in one of `open`. The
-  /// others are closed to the tools anyway.
+  /// others are closed to the tools anyway. In the CLI a rule for Edit with a path holds for Write
+  /// and NotebookEdit too, and one for Write with a path does nothing.
   class toolRules: places :: List(String)
       in: open :: List(String)
       names: names :: List(String) -> List(String) =>
