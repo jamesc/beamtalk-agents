@@ -200,12 +200,16 @@ internal typed Object subclass: ClaudeSandbox
     files isNil
       ifTrue: [^self refuse: dir because: "sandbox: a path in filesystem can't be resolved"]
     copies := copy isNil ifTrue: [#()] ifFalse: [#(copy)]
+    open := #(workspace) ++ copies
     denyWrite := (self isReadOnly: sandbox) ifTrue: [#(workspace)] ifFalse: [#()]
+    // Other sessions' directories, and their files with the keys of MCP servers.
+    others := #(
+      self closing: root called: "ba-*" given: (sandbox at: "tempDir" ifAbsent: [nil]) for: open,
+      self closing: mcpRoot called: "beamtalk-agents-*" given: mcpConfigDir for: open
+    )
     filesystem := #{
       "allowRead" => #(workspace, dir) ++ copies ++ (self listAt: "allowRead" in: files),
-      // Other sessions' directories, and their files with the keys of MCP servers.
-      "denyRead" => #("{root}/ba-*", "{mcpRoot}/beamtalk-agents-*") ++ configDir
-        ++ (self listAt: "denyRead" in: files),
+      "denyRead" => others ++ configDir ++ (self listAt: "denyRead" in: files),
       "allowWrite" => #(temporary) ++ copies ++ (self listAt: "allowWrite" in: files),
       // "allowWrite" can name a directory with these in it.
       "denyWrite" => denyWrite ++ #("{dir}/env.sh", "{dir}/owner")
@@ -249,6 +253,17 @@ internal typed Object subclass: ClaudeSandbox
       #env => ((self withoutOddNames: env inherited: inherited) merge: own),
       #settings => settings
     }
+
+  /// What closes the directories in `root` whose names match `pattern`: all of `root` if the caller
+  /// has `given` it. With a pattern the CLI on Linux looks for them before each command, and the
+  /// command fails if a session that ends removes one just then. A place in `open` stays open.
+  class closing: root :: String
+      called: pattern :: String
+      given: given :: Object
+      for: open :: List(String) -> String =>
+    (given isNil or: [open anySatisfy: [:each | self is: root in: each]])
+      ifTrue: ["{root}/{pattern}"]
+      ifFalse: [root]
 
   class refuse: dir :: String because: problem :: String -> Result(Dictionary, String) =>
     self remove: dir

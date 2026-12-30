@@ -104,6 +104,16 @@ TestCase subclass: ClaudeSandboxTest
     File deleteAll: base
     self assert: real equals: #{"denyRead" => #("{base}/keys", "{base}/not-there/x")}
 
+  testADirectoryThatIsGivenIsClosedAsAWhole =>
+    closing := [:root :given |
+      ClaudeSandbox closing: root called: "ba-*" given: given for: #("/w", "/c")
+    ]
+    self assert: (closing value: "/tmp" value: nil) equals: "/tmp/ba-*"
+    self assert: (closing value: "/srv/t" value: "/srv/t") equals: "/srv/t"
+    // The workspace stays readable.
+    self assert: (closing value: "/w" value: "/w") equals: "/w/ba-*"
+    self assert: (closing value: "/w/t" value: "/w/t") equals: "/w/t/ba-*"
+
   testAnAgentThatEditsKeepsItsTools =>
     settings := ClaudeBackend settingsFrom: #{
       "sandbox" => #{"readOnly" => false},

@@ -15,7 +15,7 @@ TestCase subclass: ClaudeSandboxIntegrationTest
     // Not in the repository, whose own path may be long: the CLI needs a short temporary directory.
     base := (RealPath of: File tempDirectory) unwrap
     self.root := "{base}/bt-{Uuid v4 asString take: 8}"
-    #("home/.claude", "work/clone", "outside", "copy")
+    #("home/.claude", "work/clone", "outside", "copy", "sessions", "mcp")
       do: [:each | (File mkdirAll: "{self.root}/{each}") unwrap]
     #("home/private.txt", "home/.claude/.credentials.json", "outside/private.txt")
       do: [:each | self write: each text: "HERON"]
@@ -120,6 +120,27 @@ TestCase subclass: ClaudeSandboxIntegrationTest
     self assert: ((said at: 3) includesSubstring: "code=0")
     self deny: ((said at: 3) includesSubstring: "HERON")
 
+  testOtherSessionsAreClosedOneByOneInAnOpenDirectory =>
+    self isMissing
+      ifTrue: [^self skip: "claude, python3, git or the sandbox's programs are missing"]
+    (File mkdirAll: "{self.root}/copy/ba-000000000000") unwrap
+    self write: "copy/ba-000000000000/private" text: "HERON"
+    said := self
+      run: #(
+        self bash: "for f in {self.root}/copy/ba-0*; do cat $f/private; done; echo code=0",
+        self bash: "for f in own; do echo $f > $TMPDIR/$f && cat $TMPDIR/$f; done"
+      )
+      config: #{
+        "sandbox" => #{
+          "readOnly" => true,
+          "copyDir" => "{self.root}/copy",
+          "tempDir" => "{self.root}/copy"
+        }
+      }
+    self assert: (said first includesSubstring: "code=0")
+    self deny: (said first includesSubstring: "HERON")
+    self assert: ((said at: 2) includesSubstring: "own")
+
   testAPlaceThatIsAllowedDoesNotOpenAClosedOneInIt =>
     self isMissing
       ifTrue: [^self skip: "claude, python3, git or the sandbox's programs are missing"]
@@ -213,12 +234,16 @@ TestCase subclass: ClaudeSandboxIntegrationTest
       "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" => "1"
     }
 
-  /// Nothing of this node's environment reaches the CLI, a sign-in included.
+  /// Nothing of this node's environment reaches the CLI, a sign-in included. The directories are
+  /// not those that tests running at the same time use.
   backend: config onEvent: callback =>
-    ClaudeBackend
-      start: "{self.root}/work"
-      config: (#{"cleanEnv" => true, "readTimeoutMs" => 30000} merge: config)
-      onEvent: callback
+    given :: Dictionary := config at: "sandbox"
+    sandbox := #{"tempDir" => "{self.root}/sessions"} merge: given
+    all := config at: "sandbox" put: sandbox
+      |> at: "cleanEnv" put: true
+      |> at: "readTimeoutMs" put: 30000
+      |> at: "mcpConfigDir" put: "{self.root}/mcp"
+    ClaudeBackend start: "{self.root}/work" config: all onEvent: callback
 
   /// Has the agent use the tools in `steps`, and answers what it was told each time.
   run: steps config: config =>

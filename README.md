@@ -367,6 +367,12 @@ directory. The home directory, the CLI's own directory, other sessions' director
 directory that holds something secret. That includes the temporary directory of the system (`/tmp`), as far as others have left files open
 there. A tool that is installed in the home directory needs `"allowRead"`.
 
+**With several sessions at once,** give all of them the same `"tempDir"` and the same
+`"mcpConfigDir"`: two directories that are there for nothing else. They are then closed as a whole
+to commands, but for the session's own directory. In the temporary directory of the system only the
+sessions' directories are closed, one by one, and on Linux a command can fail with
+`bwrap: Can't mkdir` if another session ends just when it starts. Nothing is open then.
+
 **The temporary directory** of a session is its own. `TMPDIR` names it, and it is removed at the end.
 The backend sets `TMPDIR`, `CLAUDE_CODE_TMPDIR` and `CLAUDE_ENV_FILE`, whatever `"env"` says.
 
