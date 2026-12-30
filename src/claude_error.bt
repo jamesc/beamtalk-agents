@@ -28,6 +28,11 @@ typed AgentError subclass: ClaudeError
   class invalidOption: detail :: String -> ClaudeError =>
     self new: #{#kind => "invalid_option", #detail => detail}
 
+  /// The config asks for a sandbox, and the CLI has none, or didn't confirm it. The agent has done
+  /// nothing without it (see the config key "sandbox" of ClaudeBackend).
+  class sandboxUnavailable: detail :: String -> ClaudeError =>
+    self new: #{#kind => "sandbox_unavailable", #detail => detail}
+
   class responseTimeout: detail :: String -> ClaudeError =>
     self new: #{#kind => "response_timeout", #detail => detail}
 

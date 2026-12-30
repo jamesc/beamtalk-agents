@@ -1,0 +1,112 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// ClaudeRefusal — what an agent of ClaudeBackend is told when a tool is refused: what to do
+/// instead, or that another form of the same doesn't help. Refusals that the CLI decides by itself
+/// have its own text.
+internal typed Object subclass: ClaudeRefusal
+
+  /// The text for the refused `tool`. `allowed` and `disallowed` are the tools and rules of the
+  /// session, `tools` the tools that it has, as far as the CLI has said so.
+  class textFor: tool :: String
+      input: input :: Dictionary
+      allowed: allowed :: List(String)
+      disallowed: disallowed :: List(String)
+      tools: tools :: List -> String =>
+    command := input match: [
+      #{"command" => text :: String} -> text;
+      _ -> ""
+    ]
+    ((disallowed includes: tool) or: [tool =:= "Bash" and: [self isStopped: command by: disallowed]]
+    )
+      ifTrue: [^self onPurpose]
+    tool =:= "Bash"
+      ifTrue: [self forCommand: command allowed: allowed tools: tools]
+      ifFalse: [
+        "{tool} is not allowed in this session. Asking again doesn't help. Go on without it, and say in your answer what you could not do."
+      ]
+
+  class onPurpose -> String =>
+    "This is refused on purpose. Another form of it, or a script that does it, is not allowed either. Go on without it, and say in your answer what you could not do."
+
+  class forCommand: command :: String
+      allowed: allowed :: List(String)
+      tools: tools :: List -> String =>
+    rules := self commandsIn: allowed
+    program := self programOf: command
+    listed := rules select: [:rule | (self programOf: rule) =:= program]
+    advice := #("This command is not allowed as it is.")
+    (self isSearch: command) ifTrue: [advice := advice add: (self searchAdvice: tools)]
+    (self isChain: command) ifTrue: [
+      advice := advice add: "Run one command at a time, each in a call of its own, without cd, pipes, redirections, variables and loops."
+    ]
+    listed isEmpty ifFalse: [
+      advice := advice add: "This is allowed, in exactly this form: {self named: listed}."
+    ]
+    advice size =:= 1 ifTrue: [
+      rules isEmpty
+        ifFalse: [advice := advice add: "These commands are allowed: {self named: rules}."]
+      advice := advice add: "Another form of the same command doesn't help. Go on without it, and say in your answer what you could not do."
+    ]
+    advice join: " "
+
+  class searchAdvice: tools :: List -> String =>
+    there := #("Grep", "Glob") select: [:tool | tools includes: tool]
+    there isEmpty
+      ifTrue: ["To search, run a single grep or find that only reads."]
+      ifFalse: ["To search, use the tool {there join: " or "} instead of a command."]
+
+  class named: rules :: List(String) -> String =>
+    shown := (rules take: 10) collect: [:rule | "`{rule}`"]
+    more := rules size > 10 ifTrue: [" and others"] ifFalse: [""]
+    (shown join: ", ") ++ more
+
+  /// The commands in rules such as `Bash(just test)`.
+  class commandsIn: rules :: List(String) -> List(String) =>
+    rules select: [:rule | (rule startsWith: "Bash(") and: [rule endsWith: ")"]]
+      |> collect: [:rule | rule drop: 5 |> take: rule size - 6]
+
+  /// The first word of `command`, without a `cd … &&` before it.
+  class programOf: command :: String -> String =>
+    words := (command replaceRegex: "\\A\\s*cd\\s+[^;&|]*(&&|;)" with: "") words
+    words isEmpty ifTrue: [""] ifFalse: [words first replaceRegex: ":?\\*\\z" with: ""]
+
+  class isSearch: command :: String -> Boolean =>
+    program := self programOf: command
+    (#("grep", "egrep", "fgrep", "rg", "ag", "ack", "find", "fd", "ls") includes: program)
+      or: [command matchesRegex: "\\bgit\\b.*\\bgrep\\b"]
+
+  /// Is `command` more than one command, by what is not in quotes?
+  class isChain: command :: String -> Boolean =>
+    bare := command replaceAllRegex: "'[^']*'|""[^""$`]*""" with: "q"
+    bare matchesRegex: "[;&|<>`\\n]|\\$|^\\s*(for|while|if|cd)\\s"
+
+  // --- Rules that refuse a command ---
+
+  /// Does one of `rules` (`Bash(git *push*)`) name something that is in `command`? The CLI looks at
+  /// its rules first. This is for a command that it can't take apart and so asks about. It is
+  /// meant to stop more than the CLI does: the rule may match in the middle, quotes don't count.
+  class isStopped: command :: String by: rules :: List(String) -> Boolean =>
+    text := " {self plain: command} "
+    (self commandsIn: rules) anySatisfy: [:rule | self is: (self piecesOf: rule) in: text]
+
+  /// `text` without quotes, and with one space for all that can stand between two words.
+  class plain: text :: String -> String =>
+    text replaceAllRegex: "\\\\\n|['""\\\\]" with: ""
+      |> replaceAllRegex: "[\\s;&|()\{}<>`$/=]+" with: " "
+
+  /// What is between the wildcards of a rule. The first piece begins where a word does. A last ` *`
+  /// or `:*` also stands for nothing at all.
+  class piecesOf: rule :: String -> List(String) =>
+    (self plain: " " ++ (rule replaceRegex: ":\\*\\z" with: " *")) splitOn: "*"
+
+  class is: pieces :: List(String) in: text :: String -> Boolean =>
+    rest := text
+    pieces do: [:piece |
+      piece =:= "" ifFalse: [
+        at := rest indexOf: piece
+        at isNil ifTrue: [^false]
+        rest := rest drop: at + piece size - 1
+      ]
+    ]
+    true

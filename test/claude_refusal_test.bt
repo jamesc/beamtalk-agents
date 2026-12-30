@@ -1,0 +1,95 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// What an agent is told when a tool is refused.
+
+TestCase subclass: ClaudeRefusalTest
+
+  testASearchIsSentToTheSearchTool =>
+    #(
+      "rg --files --hidden -g '*.py'", "grep -c ' $' app.py", "cd /srv/clone && grep -rn x .",
+      "git -C /srv/clone grep x"
+    )
+      do: [:command |
+        text := self refusalOf: command
+        self assert: (text includesSubstring: "Grep or Glob")
+        self deny: (text includesSubstring: "Another form")
+      ]
+
+  testWithoutASearchToolItSaysWhatIsLeft =>
+    text := ClaudeRefusal
+      textFor: "Bash"
+      input: #{"command" => "rg x"}
+      allowed: #()
+      disallowed: #()
+      tools: #("Bash")
+    self deny: (text includesSubstring: "Glob")
+    self assert: (text includesSubstring: "a single grep or find")
+
+  testAChainIsToBeRunOneByOne =>
+    #("cd /srv/clone && git status", "make; make test", "cat a | sort", "x=$(date)", "a\nb")
+      do: [:command |
+        self assert: ((self refusalOf: command) includesSubstring: "one command at a time")
+      ]
+    // What is in quotes is no chain.
+    self deny: ((self refusalOf: "make 'a && b; c'") includesSubstring: "one command at a time")
+
+  testTheListedFormIsNamed =>
+    text := self
+      refusalOf: "just test --verbose"
+      allowed: #("Read", "Bash(just test)", "Bash(git log *)")
+    self assert: (text includesSubstring: "exactly this form: `just test`")
+    self deny: (text includesSubstring: "git log")
+
+  testWhatIsNotListedHasTheListAndNoOtherForm =>
+    text := self refusalOf: "npm install" allowed: #("Bash(just test)")
+    self assert: (text includesSubstring: "`just test`")
+    self assert: (text includesSubstring: "Another form of the same command doesn't help")
+
+  testWhatIsRefusedOnPurposeSaysSo =>
+    text := ClaudeRefusal
+      textFor: "Bash"
+      input: #{"command" => "cd x && git push"}
+      allowed: #("Bash(git log)")
+      disallowed: #("Bash(git *push*)")
+      tools: #()
+    self
+      assert: text
+      equals: ClaudeRefusal onPurpose
+    self
+      assert: (ClaudeRefusal
+        textFor: "Write"
+        input: #{}
+        allowed: #()
+        disallowed: #("Write")
+        tools: #()
+      )
+      equals: ClaudeRefusal onPurpose
+
+  testOtherToolsAreNamed =>
+    text := ClaudeRefusal textFor: "WebFetch" input: #{} allowed: #() disallowed: #() tools: #()
+    self assert: (text startsWith: "WebFetch is not allowed")
+
+  testRulesInACommandThatTheCliCannotTakeApart =>
+    #(
+      "for f in a; do git push; done", "git -C /srv/clone push origin", "X=1 git 'pu''sh'",
+      "git pu\\\nsh", "/usr/bin/git\tpush", "echo $(git push)"
+    )
+      do: [:command | self assert: (ClaudeRefusal isStopped: command by: #("Bash(git *push*)"))]
+    #("rm", "rm -r x", "cd x && rm y", "/bin/rm y") do: [:command |
+      #("Bash(rm *)", "Bash(rm:*)")
+        do: [:rule | self assert: (ClaudeRefusal isStopped: command by: #(rule))]
+    ]
+    #("terraform plan", "rmdir x", "git log") do: [:command |
+      self deny: (ClaudeRefusal isStopped: command by: #("Bash(rm *)", "Write", "Bash(git *push*)"))
+    ]
+
+  refusalOf: command => self refusalOf: command allowed: #()
+
+  refusalOf: command allowed: allowed =>
+    ClaudeRefusal
+      textFor: "Bash"
+      input: #{"command" => command}
+      allowed: allowed
+      disallowed: #()
+      tools: #("Bash", "Grep", "Glob")

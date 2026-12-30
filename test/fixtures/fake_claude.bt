@@ -9,6 +9,9 @@
 /// - `#boot`: lines printed at boot, as SessionStart hooks cause.
 /// - `#stderr`: lines printed to stderr at boot.
 /// - `#turn`: lines printed at each user message.
+/// - `#probe`: lines printed at `/cost`, with which a session in the sandbox starts. By default a
+///   CLI whose sandbox is on.
+/// - `#leaves`: shell commands run at boot, for programs that are left behind.
 /// - `#steered`: for each message with a uuid, in turn, the lines printed then instead. `%1%` in
 ///   them is the uuid of the first such message, `%2%` that of the second.
 /// - `#takenBack`: lines printed at a request to drop a message, with the same names.
@@ -32,6 +35,8 @@ Object subclass: FakeClaude
         "boot" => (script at: #boot ifAbsent: [#()]),
         "stderr" => (script at: #stderr ifAbsent: [#()]),
         "turn" => (script at: #turn ifAbsent: [#()]),
+        "probe" => (script at: #probe ifAbsent: [self sandboxOn: #{}]),
+        "leaves" => (script at: #leaves ifAbsent: [#()]),
         "steered" => (script at: #steered ifAbsent: [#()]),
         "takenBack" => (script at: #takenBack ifAbsent: [#()]),
         "answered" => (script at: #answered ifAbsent: [#()]),
@@ -52,3 +57,18 @@ Object subclass: FakeClaude
     ]
     File setMode: fake mode: 8r755
     fake
+
+  /// What a CLI with a sandbox prints at `/cost`, with `more` in its `system/init`.
+  class sandboxOn: more :: Dictionary -> List(String) =>
+    init := #{
+      "type" => "system",
+      "subtype" => "init",
+      "session_id" => "11111111-1111-4111-8111-111111111111",
+      "claude_code_version" => "2.1.358",
+      "sandbox_enabled" => true,
+      "tools" => #("Bash", "Read")
+    }
+    #(
+      Json generate: (init merge: more),
+      Json generate: #{"type" => "result", "subtype" => "success", "result" => "PLANTED_COST"}
+    )
