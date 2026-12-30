@@ -224,6 +224,7 @@ except `"permissionMode"`, which has a default.
 | `"settingSources"` | `--setting-sources` | which settings files are read: a list of `"user"`, `"project"` and `"local"`. `#()` reads none of them. Left out, the CLI reads all three |
 | `"strictMcpConfig"` | `--strict-mcp-config` | when true, only the servers in `"mcpServers"` are started, and none from `.mcp.json`, `~/.claude.json`, a plugin or claude.ai |
 | `"pluginDirs"` | `--plugin-dir`, once for each | a list of plugins to load, each a directory or a `.zip` |
+| `"sandbox"` | `--settings` | runs the agent's commands in a sandbox, see [Commands in a sandbox](#commands-in-a-sandbox) |
 | `"mcpConfigDir"` | the path in `--mcp-config` | an existing directory in which the file with `"mcpServers"` is written, in a new directory of its own that only the user can open. It is removed as soon as the CLI has started its session. Left out, it is the temporary directory |
 
 What the CLI doesn't decide by itself it asks the backend, which allows what the
@@ -308,7 +309,96 @@ ClaudeBackend
 
 The rest was checked with Claude Code 2.1.356, but for claude.ai's servers.
 Isolation limits what the *files* can allow. It is no sandbox: a command that is
-allowed can do whatever this node's user can.
+allowed can do whatever this node's user can, unless you use `"sandbox"`.
+
+#### Commands in a sandbox
+
+With `"sandbox"` the agent's commands run in Claude Code's own
+[sandbox](https://code.claude.com/docs/en/sandboxing), without a question. The system refuses what a
+command may not do, so there is no list of commands to keep. Left out, nothing changes.
+
+An agent that reads a repository and runs its tests in a copy:
+
+```beamtalk
+backend := ClaudeBackend
+  start: workspace
+  config: #{
+    "disallowedTools" => #("Bash(git *push*)"),
+    "sandbox" => #{
+      "readOnly" => true,
+      "copyDir" => "/srv/copies/task-12",
+      "filesystem" => #{"denyRead" => #("/srv/secrets")},
+      "network" => #{"allowedDomains" => #("registry.npmjs.org")}
+    }
+  }
+  onEvent: nil
+(backend withTimeout: 20000) startSession
+```
+
+It needs Claude Code 2.1.345 or later on macOS or Linux, and on Linux `bubblewrap` and `socat`.
+
+| Key | What it says |
+|---|---|
+| `"readOnly"` | required. `true`: commands can't write in the workspace, and the tools `Write`, `Edit` and `NotebookEdit` are refused. `false`: both can change files there |
+| `"copyDir"` | a directory for a copy of the workspace, in which commands may write. See below |
+| `"tempDir"` | where the session's own directory is made, the temporary directory by default. Choose a short path that commands of nobody else can write in |
+| `"allowEnv"` | names of environment variables that commands get, besides the basic ones such as `PATH` and `HOME`. They get no others of the CLI's. The CLI's own keys are refused here |
+| `"filesystem"` | `"allowRead"`, `"denyRead"`, `"allowWrite"` and `"denyWrite"`, each a list of absolute paths without wildcards. Links are resolved at the start. What is denied stays so inside of a place that is allowed |
+| `"network"` | `"allowedDomains"` and `"deniedDomains"`. Without the first, commands reach nothing |
+
+The backend always adds `enabled`, `autoAllowBashIfSandboxed`, `failIfUnavailable`,
+`allowUnsandboxedCommands: false`, and for the network `strictAllowlist` and
+`allowLocalBinding: false`. A config that says otherwise, or has any other key of Claude's sandbox
+(`excludedCommands`, for example), fails `startSession` with `invalid_option`, and so do
+`"permissionMode" => "bypassPermissions"`, a `"settingSources"` that isn't empty and
+`"strictMcpConfig" => false`. The last two are set for you if you leave them out.
+
+**No work without the sandbox.** `startSession` waits until the CLI says that its sandbox is on, so
+its `"threadId"` is known at once and `"confirmed"` is true. If the CLI doesn't say so within
+`"readTimeoutMs"`, says no, or is too old, the start fails with the kind `sandbox_unavailable` and
+the reason. A session whose CLI takes it back later is stopped with the same error. To ask, the
+backend sends the CLI's local command `/cost`. No model is called for it, but a note of it stays in
+the conversation. `"readTimeoutMs"`, 5 s by default, covers the start and this answer together: give it
+more on a slow machine, and the call to `startSession` more than that.
+
+**What a command can read** is the system, the workspace, the copy and the session's own temporary
+directory. The home directory, the CLI's own directory, other sessions' directories and what
+`"denyRead"` names are closed. The system is not: name each place outside of the home
+directory that holds something secret. That includes the temporary directory of the system (`/tmp`), as far as others have left files open
+there. A tool that is installed in the home directory needs `"allowRead"`.
+
+**The temporary directory** of a session is its own. `TMPDIR` names it, and it is removed at the end.
+The backend sets `TMPDIR`, `CLAUDE_CODE_TMPDIR` and `CLAUDE_ENV_FILE`, whatever `"env"` says.
+
+**Programs that a command leaves behind** are ended with the session. On Linux the sandbox does that
+at the end of each command. On macOS the backend looks for them, by a mark in their environment, their
+parent and their process group. A program that has got rid of all three before it was seen is
+missed. It stays in its sandbox.
+
+**A copy for tests.** Your program makes the copy, before the session starts, and removes it. It has
+to be there, and may not be in the workspace nor around it. Commands can write there and
+nowhere else, and tests that start a local server fail on macOS, as nothing may listen on a port.
+Tell the agent where the copy is. What is in it afterwards is the agent's work: run nothing from it
+outside of the sandbox, git included, as a `.git` directory can name programs.
+
+**Questions.** Those about Bash are answered with yes, as the command is in the sandbox. What
+`"disallowedTools"` names is refused also then. Before the sandbox is confirmed every question is
+refused, and with `"askPermission"` you aren't asked. All others go the way they go without a sandbox.
+
+What the sandbox doesn't cover:
+
+- **Claude Code's other tools, MCP servers and hooks** run outside of it. `Read`, `Write` and `Edit`
+  are kept to the workspace, the copy and the temporary directory by settings of their own.
+- **`"pluginDirs"`** can bring hooks and MCP servers, so give only plugins that you trust.
+- **A rule in `"disallowedTools"` is no wall.** A command can be written in many ways. What must not
+  happen has to be out of reach: a push fails without a key and without the domain.
+- **`"commandPrefix"`:** if it starts the CLI in a container, the workspace, the temporary directory,
+  the copy and `"mcpConfigDir"` need the same paths there.
+- On Linux the sandbox can leave empty files such as `.mcp.json` in a directory that commands can
+  write in, if it is interrupted.
+
+This was tested with Claude Code 2.1.358 on Linux, without an account. On macOS only the settings
+were tried, not this backend.
 
 #### Answering permission questions
 
@@ -438,6 +528,10 @@ the CLI, not against a real agent with real servers.
   "tool_input" => #{"command" => "git push"}
 }
 ```
+
+The agent is told what to do instead: to use the search tool for a search, to run one command at a
+time instead of a chain, or the listed form of a command that `"allowedTools"` has. For what is
+refused on purpose it is told that another form doesn't help.
 
 A tool that the CLI refuses without asking (`"disallowedTools"`, mode
 `"dontAsk"`) isn't in these events. The CLI reports most of them in a `system`
@@ -727,8 +821,9 @@ turn, and needs no account. `scripts/try_claude_steering.py` does the same with 
 which commands run without a question, what they can write, read and reach, and whether tests run.
 It uses your `claude` but not your sign-in, as a stand-in takes the place of the model, so it costs
 nothing. It needs Python 3.9, git, and on Linux `bubblewrap` and `socat`, and takes about a minute.
-The backend has no key for the sandbox yet. The script's own test needs no `claude`:
-`python3 test/scripts/test_check_claude_sandbox.py`.
+The script's own test needs no `claude`: `python3 test/scripts/test_check_claude_sandbox.py`.
+`beamtalk test test/claude_sandbox_integration_test.bt` does the same for the backend's key
+[`"sandbox"`](#commands-in-a-sandbox). Run both after an update of Claude Code.
 
 `scripts/check_codex_policy.py` runs the real `codex` against hostile settings
 and workspaces, and needs no account. Run it after an update of Codex.

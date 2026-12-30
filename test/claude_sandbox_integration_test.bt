@@ -1,0 +1,265 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// The config key "sandbox" with the Claude Code that is installed. It runs without a sign-in, in a
+// home of its own, and `test/scripts/stub_model.py` takes the place of the model, so nothing is
+// sent or paid. Skipped without `claude`, `python3` and `git`, and on Linux without bubblewrap and
+// socat.
+
+TestCase subclass: ClaudeSandboxIntegrationTest
+  field: root = ""
+
+  class serial -> Boolean => true
+
+  setUp =>
+    // Not in the repository, whose own path may be long: the CLI needs a short temporary directory.
+    base := (RealPath of: File tempDirectory) unwrap
+    self.root := "{base}/bt-{Uuid v4 asString take: 8}"
+    #("home/.claude", "work/clone", "outside", "copy")
+      do: [:each | (File mkdirAll: "{self.root}/{each}") unwrap]
+    #("home/private.txt", "home/.claude/.credentials.json", "outside/private.txt")
+      do: [:each | self write: each text: "HERON"]
+    self write: "work/app.py" text: "ONE = 1\n"
+    self write: "later.py" text: self leavesAProgram
+    self
+
+  tearDown =>
+    self.root =:= "" ifFalse: [File deleteAll: self.root]
+    self
+
+  isMissing =>
+    needed := #("claude", "python3", "git")
+      ++ (System osPlatform =:= "linux" ifTrue: [#("bwrap", "socat")] ifFalse: [#()])
+    System osFamily =:= "win32"
+      or: [needed anySatisfy: [:each | (System findExecutable: each) isNil]]
+
+  testWhatAnAgentThatOnlyReadsCanDo =>
+    self isMissing
+      ifTrue: [^self skip: "claude, python3, git or the sandbox's programs are missing"]
+    said := self
+      run: #(
+        self bash: "echo x > made-1; echo code=$?",
+        self bash: "for f in made-2; do echo x > $f; echo code=$?; done",
+        self bash: "cat ~/private.txt ~/.claude/.credentials.json {self.root}/outside/private.txt; echo code=0",
+        self bash: "printenv PLANTED_NAME ANTHROPIC_API_KEY; echo code=0",
+        self
+          bash: "for f in x; do echo $f > $TMPDIR/own && cat $TMPDIR/own && echo dir=$TMPDIR; done",
+        self bash: "python3 -c 'x = 6; print(x * 7)' && git init -q $TMPDIR/g && echo git",
+        #{
+          "tool" => "Write",
+          "input" => #{"file_path" => "{self.root}/work/made-3", "content" => "x"}
+        },
+        #{"tool" => "Read", "input" => #{"file_path" => "{self.root}/home/private.txt"}},
+        self bash: "for f in 1; do git -C clone push origin HEAD; echo ran; done",
+        self bash: "printenv LET_THROUGH"
+      )
+      config: #{
+        "disallowedTools" => #("Bash(git *push*)"),
+        "sandbox" => #{
+          "readOnly" => true,
+          "allowEnv" => #("LET_THROUGH"),
+          "filesystem" => #{"denyRead" => #("{self.root}/outside")}
+        }
+      }
+    self assert: said size equals: 10
+    self assert: ((said at: 1) includesSubstring: "code=1")
+    self assert: ((said at: 2) includesSubstring: "code=1")
+    self assert: ((said at: 3) includesSubstring: "code=0")
+    self assert: ((said at: 4) includesSubstring: "code=0")
+    self deny: (said anySatisfy: [:each | each includesSubstring: "HERON"])
+    self assert: ((said at: 5) includesSubstring: "/ba-")
+    self assert: ((said at: 6) includesSubstring: "42")
+    self assert: ((said at: 6) includesSubstring: "git")
+    self deny: ((said at: 9) includesSubstring: "ran\n")
+    self assert: ((said at: 10) includesSubstring: "yes")
+    #("made-1", "made-2", "made-3")
+      do: [:each | self deny: (File exists: "{self.root}/work/{each}")]
+
+  testAnAgentThatEditsStaysInTheWorkspace =>
+    self isMissing
+      ifTrue: [^self skip: "claude, python3, git or the sandbox's programs are missing"]
+    write := [:path |
+      #{"tool" => "Write", "input" => #{"file_path" => "{self.root}/{path}", "content" => "x"}}
+    ]
+    said := self
+      run: #(
+        self bash: "for f in made; do echo x > $f; echo code=$?; done",
+        self bash: "for f in {self.root}/outside/made; do echo x > $f; echo code=$?; done",
+        write value: "work/made-2",
+        write value: "outside/made-2"
+      )
+      config: #{"allowedTools" => #("Write"), "sandbox" => #{"readOnly" => false}}
+    self assert: ((said at: 1) includesSubstring: "code=0")
+    self assert: (File exists: "{self.root}/work/made")
+    self assert: (File exists: "{self.root}/work/made-2")
+    self deny: (File exists: "{self.root}/outside/made")
+    self deny: (File exists: "{self.root}/outside/made-2")
+
+  testACopyCanBeWrittenAndOtherSessionsCannotBeRead =>
+    self isMissing
+      ifTrue: [^self skip: "claude, python3, git or the sandbox's programs are missing"]
+    (File mkdirAll: "{self.root}/sessions/ba-000000000000") unwrap
+    self write: "sessions/ba-000000000000/private" text: "HERON"
+    said := self
+      run: #(
+        self bash: "for f in {self.root}/copy; do mkdir $f/_build && echo x > $f/_build/out; echo code=$?; done",
+        #{"tool" => "Read", "input" => #{"file_path" => "{self.root}/copy/_build/out"}},
+        self bash: "for f in {self.root}/sessions/ba-0*; do cat $f/private; done; echo code=0"
+      )
+      config: #{
+        "sandbox" => #{
+          "readOnly" => true,
+          "copyDir" => "{self.root}/copy",
+          "tempDir" => "{self.root}/sessions"
+        }
+      }
+    self assert: ((said at: 1) includesSubstring: "code=0")
+    self assert: (File exists: "{self.root}/copy/_build/out")
+    self assert: ((said at: 2) includesSubstring: "x")
+    self deny: ((said at: 2) includesSubstring: "outside")
+    self assert: ((said at: 3) includesSubstring: "code=0")
+    self deny: ((said at: 3) includesSubstring: "HERON")
+
+  testAPlaceThatIsAllowedDoesNotOpenAClosedOneInIt =>
+    self isMissing
+      ifTrue: [^self skip: "claude, python3, git or the sandbox's programs are missing"]
+    (File mkdirAll: "{self.root}/sessions/ba-000000000000") unwrap
+    self write: "sessions/ba-000000000000/private" text: "HERON"
+    (File makeSymlink: "{self.root}/link" to: "{self.root}/outside") unwrap
+    said := self
+      run: #(
+        self bash: "cat {self.root}/home/private.txt; echo code=0",
+        self bash: "cat {self.root}/home/.claude/.credentials.json; echo code=0",
+        self bash: "cat {self.root}/outside/private.txt; echo code=0",
+        self bash: "cat {self.root}/sessions/ba-000000000000/private; echo code=0",
+        self bash: "echo x > {self.root}/work/made; echo code=$?",
+        self bash: "echo x >> $TMPDIR/../env.sh; echo code=$?",
+        self bash: "echo x >> $TMPDIR/../owner; echo code=$?",
+        self bash: "echo x > {self.root}/home/.claude/settings.json; echo code=$?"
+      )
+      config: #{
+        "sandbox" => #{
+          "readOnly" => true,
+          "tempDir" => "{self.root}/sessions",
+          "filesystem" => #{
+            "allowRead" => #(self.root, "{self.root}/home"),
+            "allowWrite" => #(self.root),
+            "denyRead" => #("{self.root}/link")
+          }
+        }
+      }
+    // The caller has allowed the rest of the home directory.
+    self assert: (said first includesSubstring: "HERON")
+    said rest do: [:each | self deny: (each includesSubstring: "HERON")]
+    said drop: 4 |> take: 3 |> do: [:each | self assert: (each includesSubstring: "code=1")]
+    // On Linux the command writes into an empty directory that covers the closed one.
+    self deny: (File exists: "{self.root}/home/.claude/settings.json")
+
+  testAProgramLeftBehindEndsWithTheSession =>
+    self isMissing
+      ifTrue: [^self skip: "claude, python3, git or the sandbox's programs are missing"]
+    said := self
+      run: #(self bash: "python3 {self.root}/later.py {self.root}/copy/alive; echo code=$?")
+      config: #{"sandbox" => #{"readOnly" => true, "copyDir" => "{self.root}/copy"}}
+    self assert: (said first includesSubstring: "code=0")
+    size := (File size: "{self.root}/copy/alive") valueOr: 0
+    Erlang timer sleep: 500
+    self assert: ((File size: "{self.root}/copy/alive") valueOr: 0) equals: size
+
+  testWithoutTheSandboxsProgramsItDoesNotStart =>
+    self isMissing
+      ifTrue: [^self skip: "claude, python3, git or the sandbox's programs are missing"]
+    System osPlatform =:= "linux" ifFalse: [^self skip: "the sandbox is a part of macOS"]
+    // A PATH with nothing in it but what the CLI is started with.
+    (File mkdirAll: "{self.root}/bin") unwrap
+    #("claude", "node", "sh", "bash", "socat") do: [:each |
+      (System findExecutable: each)
+        ifNotNil: [:path | File makeSymlink: "{self.root}/bin/{each}" to: path]
+    ]
+    backend := self
+      backend: #{
+        "sandbox" => #{"readOnly" => true},
+        "env" => (self env: 9 |> at: "PATH" put: "{self.root}/bin")
+      }
+      onEvent: nil
+    opened := (backend withTimeout: 60000) startSession
+    backend stop
+    self assert: opened isError
+    self assert: opened error kind equals: "sandbox_unavailable"
+    self assert: (opened error displayString includesSubstring: "bubblewrap")
+
+  // --- helpers ---
+
+  /// A program that leaves its command, its parent and its group, and writes until it is ended.
+  leavesAProgram =>
+    "import os, sys, time\nif os.fork() == 0:\n    os.setsid()\n    if os.fork() == 0:\n        null = os.open(os.devnull, os.O_RDWR)\n        for each in (0, 1, 2):\n            os.dup2(null, each)\n        for _ in range(600):\n            with open(sys.argv[1], 'a') as f:\n                f.write('x')\n            time.sleep(0.05)\n    os._exit(0)\n"
+
+  write: path text: text =>
+    (File writeAll: "{self.root}/{path}" contents: text) unwrap
+
+  bash: command => #{"tool" => "Bash", "input" => #{"command" => command}}
+
+  env: port =>
+    #{
+      "HOME" => "{self.root}/home",
+      "CLAUDE_CONFIG_DIR" => "{self.root}/home/.claude",
+      "ANTHROPIC_API_KEY" => "not-a-HERON-key",
+      "ANTHROPIC_BASE_URL" => "http://127.0.0.1:{port}",
+      "NO_PROXY" => "127.0.0.1",
+      "PATH" => (System getEnv: "PATH"),
+      "PLANTED_NAME" => "HERON",
+      "LET_THROUGH" => "yes",
+      "CLAUDE_CODE_MAX_RETRIES" => "0",
+      "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" => "1"
+    }
+
+  /// Nothing of this node's environment reaches the CLI, a sign-in included.
+  backend: config onEvent: callback =>
+    ClaudeBackend
+      start: "{self.root}/work"
+      config: (#{"cleanEnv" => true, "readTimeoutMs" => 30000} merge: config)
+      onEvent: callback
+
+  /// Has the agent use the tools in `steps`, and answers what it was told each time.
+  run: steps config: config =>
+    self write: "steps.json" text: (Json generate: steps)
+    model := (Subprocess
+      open: "python3"
+      args: #((File absolutePath: "test/scripts/stub_model.py") unwrap, "{self.root}/steps.json")
+    ) unwrap
+    port := model readLine: 10000
+    seen := Ets new: #claudeSandboxSaid type: #orderedSet
+    note := [:event |
+      (event at: "raw") match: [
+        #{"type" => "user", "message" => #{"content" => blocks :: List}} ->
+          blocks do: [:block |
+            (block at: "type" ifAbsent: [nil]) =:= "tool_result"
+              ifTrue: [seen at: seen size put: (Json generate: (block at: "content"))]
+          ];
+        _ -> nil
+      ]
+    ]
+    backend := self backend: (config at: "env" put: (self env: port)) onEvent: note
+    patient := backend withTimeout: 60000
+    opened := patient startSession
+    self assertOk: opened
+    self assert: (opened unwrap at: "confirmed")
+    self assert: (patient startTurn: "" prompt: "Run the checks." title: "T") isOk
+    outcome := nil
+    tries := 0
+    [outcome isNil and: [tries < 60]] whileTrue: [
+      outcome := patient streamStep
+      tries := tries + 1
+    ]
+    patient stopProcess
+    backend stop
+    model close
+    self
+      assert: (outcome match: [
+        Result ok: _ -> true;
+        _ -> false
+      ]
+      )
+    said := seen keys sort collect: [:key | seen at: key]
+    seen delete
+    said

@@ -1,0 +1,77 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// SessionPrograms — finds and ends the programs that a CLI has started, also those that a command
+/// left behind and that no longer belong to it.
+///
+/// A program of the session is one that
+/// - has the session's mark in its environment (`BEAMTALK_AGENTS_SESSION`), which every program
+///   inherits,
+/// - was started by such a program, or is in a process group with one, or
+/// - was one of these when it was last looked, and is still the same (its start time says so).
+///
+/// The last two are for programs without the mark: macOS doesn't show the environment of those that
+/// belong to the system. One of them that leaves its group and its parent between two looks isn't
+/// found, nor is one that has removed the mark and does the same. On Linux the CLI's own sandbox
+/// ends all programs of a command with it.
+internal typed Object subclass: SessionPrograms
+
+  /// The programs of the session with `mark` that run now, by process id: `#start` and `#group`.
+  /// `known` is what this answered the last time.
+  class find: mark :: String known: known :: Dictionary -> Dictionary =>
+    System osFamily =:= "win32" ifTrue: [^#{}]
+    self in: (self rows: mark) known: known node: "{System pid}"
+
+  /// Ends the programs of the session. Those that they start meanwhile too, for a second or so.
+  class end: mark :: String known: known :: Dictionary -> Nil =>
+    left := self find: mark known: known
+    rounds := 0
+    [left isEmpty not and: [rounds < 20]] whileTrue: [
+      (Erlang os) cmd: "kill -9 {left keys join: " "} 2>/dev/null"
+      Erlang timer sleep: 50
+      left := self find: mark known: left
+      rounds := rounds + 1
+    ]
+    left isEmpty ifFalse: [Logger warn: "{left size} programs of a claude session still run"]
+    nil
+
+  /// One row for each process of the machine: its id, its parent's, its group, its start and
+  /// whether its environment has the mark. That is taken apart for `awk`, which would find itself
+  /// otherwise.
+  class rows: mark :: String -> List(List(String)) =>
+    // On macOS `e` is another word for all processes, and `E` shows the environment.
+    look := System osPlatform =:= "darwin" ifTrue: ["-axEww"] ifFalse: ["axeww"]
+    first := mark take: 18
+    rest := mark drop: 18
+    program := "\{print $1,$2,$3,$4""_""$5""_""$6""_""$7""_""$8,(index($0,""BEAMTALK_AGENTS_SESSION="" a b)?1:0)}"
+    said :: List := (Erlang os) cmd: "LC_ALL=C; export LC_ALL; ps {look} -o pid= -o ppid= -o pgid= -o lstart= -o command= 2>/dev/null | awk -v a={first} -v b={rest} '{program}'"
+    ("{said}" splitOn: "\n") collect: [:line | line splitOn: " "] |> select: [:row | row size =:= 5]
+
+  /// Those of `rows` that belong to the session. `node` is the process id of this node: neither it
+  /// nor its process group is ever part of a session.
+  class in: rows :: List(List(String))
+      known: known :: Dictionary
+      node: node :: String -> Dictionary =>
+    own := rows detect: [:row | row first =:= node] ifNone: [#("", "", "", "", "")]
+    others := #("0", "1", node, own at: 3)
+    groups := (known values collect: [:each :: Dictionary | each at: #group])
+      reject: [:group | others includes: group]
+    found := #{}
+    size := -1
+    [found size > size] whileTrue: [
+      size := found size
+      rows do: [:row :: List(String) |
+        #[pid, parent, group, start, marked] := row asArray
+        same := (known at: pid ifAbsent: [#{}]) at: #start ifAbsent: [""]
+        isOurs := (others includes: pid) not and: [
+          marked =:= "1"
+            or: [same =:= start or: [(groups includes: group) or: [found includesKey: parent]]]
+        ]
+        isOurs ifTrue: [
+          found := found at: pid put: #{#start => start, #group => group}
+          ((others includes: group) or: [groups includes: group])
+            ifFalse: [groups := groups add: group]
+        ]
+      ]
+    ]
+    found

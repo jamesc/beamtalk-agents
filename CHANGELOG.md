@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `ClaudeBackend` has a config key `"sandbox"`: the agent's commands run in Claude Code's own sandbox,
+  without a question. The session doesn't start unless the CLI confirms it. Each session has a
+  temporary directory of its own, and what its commands left running ends with it. Without the key
+  nothing changes. The README has the keys, under "Commands in a sandbox" (BT-7530).
+- The error kind `sandbox_unavailable` in `ClaudeError`.
+
+### Changed
+
+- When `ClaudeBackend` refuses a tool, the agent is told what to do instead, or that another form
+  doesn't help. It was "Denied by policy." before (BT-7530).
+
 ## 0.6.0
 
 ### Added

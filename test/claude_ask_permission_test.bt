@@ -100,7 +100,7 @@ TestCase subclass: ClaudeAskPermissionTest
           assert: (self answersIn: dir)
           equals: #(
             ClaudeBackend allowResponse: "r1" input: self secretInput,
-            ClaudeBackend denyResponse: "r2" message: "Denied by policy."
+            ClaudeBackend denyResponse: "r2" message: ClaudeRefusal onPurpose
           )
       ]
 

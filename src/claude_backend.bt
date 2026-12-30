@@ -78,6 +78,12 @@
 /// itself after its `result`. Here that is one turn: it ends when no such message is unread.
 /// `scripts/check_claude_steering.py` checks what this relies on with the real CLI.
 ///
+/// "sandbox" has the agent's commands run in Claude Code's own sandbox (`--settings`, see
+/// ClaudeSandbox and the README, "Commands in a sandbox"). `startSession` then sends the local
+/// command `/cost`, which no model sees run, since the CLI says only with a first message whether
+/// its sandbox is on. Without that word the session doesn't start, and it ends if a later
+/// `system/init` takes it back. Only then are questions about Bash answered with yes.
+///
 /// Pictures go with a question by `startTurn:prompt:pictures:title:`, as bytes that the
 /// caller gives. What can't be sent is refused before anything is (`problemInPictures:`).
 ///
@@ -92,8 +98,8 @@
 /// defaults: "command", "permissionMode", "tools", "allowedTools", "disallowedTools",
 /// "askPermission", "settingSources", "strictMcpConfig", "pluginDirs", "mcpConfigDir" (where the
 /// file for `--mcp-config` is written; the temporary directory by default), "readTimeoutMs",
-/// "resumeSessionId"; plus the per-session options of SessionOptions: "model" (`--model`),
-/// "reasoning" (`--effort`), "systemPrompt" (`--append-system-prompt`), "mcpServers"
+/// "resumeSessionId", "sandbox"; plus the per-session options of SessionOptions: "model"
+/// (`--model`), "reasoning" (`--effort`), "systemPrompt" (`--append-system-prompt`), "mcpServers"
 /// (`--mcp-config`) and "env" (extra subprocess environment, set on the spawned process, never in
 /// argv) and "cleanEnv" ("env" is then the whole environment; see SessionOptions) and
 /// "commandPrefix" (words before the command). The CLI is started directly, with no shell, so no
@@ -133,6 +139,19 @@ typed Actor subclass: ClaudeBackend
   state: commandPrefix :: List(String) = #()
   /// What is wrong with the config, or nil. `launch` refuses to start then.
   state: configProblem :: String | Nil = nil
+  /// The value of "sandbox", or nil without one.
+  state: sandbox :: Dictionary | Nil = nil
+  /// Of the session in the sandbox: its directory, `env`, settings and mark (see
+  /// `ClaudeSandbox open:…`).
+  state: sandboxSession :: Dictionary | Nil = nil
+  /// Has the CLI said that its sandbox is on?
+  state: sandboxConfirmed :: Boolean = false
+  /// The programs of the session when they were last looked for, and when that was (see
+  /// SessionPrograms).
+  state: programs :: Dictionary = #{}
+  state: programsSeenAt :: Integer = 0
+  /// The tools that the agent has, as the CLI says in `system/init`.
+  state: toolNames :: List = #()
   state: mcpConfigPath :: String | Nil = nil
   state: usage :: Dictionary = #{"input" => 0, "output" => 0, "total" => 0}
   state: sessionUsage :: Dictionary | Nil = nil
@@ -171,7 +190,7 @@ typed Actor subclass: ClaudeBackend
   state: takeBackCount :: Integer = 0
 
   class secretState -> List(Symbol) =>
-    #(#env, #mcpServers, #lastMessage, #questions, #heldOutcome)
+    #(#env, #mcpServers, #lastMessage, #questions, #heldOutcome, #sandboxSession)
 
   /// Messages that carry agent output.
   class secretSelectors -> List(Symbol) =>
@@ -183,7 +202,8 @@ typed Actor subclass: ClaudeBackend
       #allowPermission:, #denyPermission:message:, #answer:with:, #steer:, #steer:pictures:,
       #handleResult:, #endTurn:, #noteLifecycle:, #noteTakenBack:, #handOver:, #settledIn:,
       #noteAnswered:, #startFailed:, #resultError:, #turnCompleted:, #turnFailed:subtype:,
-      #withReadOnlyMark:tool:, #noteUsage:from:
+      #withReadOnlyMark:tool:, #noteUsage:from:, #noteInit:, #noteProbe:, #confirmSandbox:,
+      #sandboxFailed:, #sandboxAnswers:input:toolUseId:, #refuse:tool:toolUseId:input:
     )
 
   /// Spawns a new ClaudeBackend actor bound to the given workspace directory.
@@ -224,17 +244,24 @@ typed Actor subclass: ClaudeBackend
       ?"mcpServers" => mcpServers,
       ?"env" => env,
       ?"cleanEnv" => cleanEnv,
-      ?"commandPrefix" => commandPrefix
+      ?"commandPrefix" => commandPrefix,
+      ?"sandbox" => sandbox
     } := config
+    isSandboxed := sandbox isNil not
+    refused := disallowedTools ifNil: [#()]
+    problem := self problemIn: config
+    (problem isNil and: [ClaudeSandbox isReadOnly: sandbox]) ifTrue: [
+      refused := refused ++ (ClaudeSandbox writingTools reject: [:tool | refused includes: tool])
+    ]
     #{
       #command => (command ifNil: ["claude"]),
       #permissionMode => (permissionMode ifNil: ["acceptEdits"]),
       #tools => tools,
       #allowedTools => (allowedTools ifNil: [#()]),
-      #disallowedTools => (disallowedTools ifNil: [#()]),
+      #disallowedTools => refused,
       #askPermission => (askPermission ifNil: [false]),
-      #settingSources => settingSources,
-      #strictMcpConfig => (strictMcpConfig ifNil: [false]),
+      #settingSources => (isSandboxed ifTrue: [#()] ifFalse: [settingSources]),
+      #strictMcpConfig => (strictMcpConfig ifNil: [isSandboxed]),
       #pluginDirs => (pluginDirs ifNil: [#()]),
       #mcpConfigDir => mcpConfigDir,
       #readTimeoutMs => (readTimeoutMs ifNil: [5000]),
@@ -246,7 +273,8 @@ typed Actor subclass: ClaudeBackend
       #env => (env ifNil: [#{}]),
       #cleanEnv => (cleanEnv ifNil: [false]),
       #commandPrefix => (commandPrefix ifNil: [#()]),
-      #configProblem => (self problemIn: config)
+      #sandbox => sandbox,
+      #configProblem => problem
     }
 
   /// What is wrong with `config`, or nil: an unknown key or a value that can't be used.
@@ -262,13 +290,16 @@ typed Actor subclass: ClaudeBackend
         "settingSources" => #strings,
         "strictMcpConfig" => #boolean,
         "pluginDirs" => #strings,
-        "mcpConfigDir" => #string
+        "mcpConfigDir" => #string,
+        "sandbox" => #dictionary
       }
       )
     problem ifNotNil: [^problem]
     (self isToolList: (config at: "tools" ifAbsent: [nil]))
+      ifFalse: [^"tools must be a list of names, without commas or white space"]
+    (config at: "sandbox" ifAbsent: [nil]) isNil
       ifTrue: [nil]
-      ifFalse: ["tools must be a list of names, without commas or white space"]
+      ifFalse: [ClaudeSandbox problemIn: config]
 
   // --- Launch ---
 
@@ -276,6 +307,7 @@ typed Actor subclass: ClaudeBackend
   /// flag is included only when a session id is given. MCP servers are never
   /// put in argv (their config can hold tokens): `--mcp-config` names the file
   /// given as "mcpConfigPath", and `launch` writes that file from "mcpServers".
+  /// "settings" is the dictionary for `--settings`, which `launch` makes from "sandbox".
   class launchArgs: config :: Dictionary resumeSessionId: sid :: String | Nil -> List(String) =>
     args := #(
       "--input-format",
@@ -304,6 +336,8 @@ typed Actor subclass: ClaudeBackend
     prompt isNil ifFalse: [args := args ++ #("--append-system-prompt", prompt)]
     mcpConfigPath := config at: "mcpConfigPath" ifAbsent: [nil]
     mcpConfigPath isNil ifFalse: [args := args ++ #("--mcp-config", mcpConfigPath)]
+    settings := config at: "settings" ifAbsent: [nil]
+    settings isNil ifFalse: [args := args ++ #("--settings", (Json generate: settings))]
     args ++ (self isolationArgs: config)
 
   /// Can `value` be the "tools" of a config: nil, or a list of names? The CLI
@@ -834,10 +868,17 @@ typed Actor subclass: ClaudeBackend
     self.tellsWhenRead := false
     self.unread := #()
     self removeMcpConfig
+    self closeSandbox
+    self.sandbox ifNotNil: [:asked |
+      problem := self openSandbox: asked
+      problem isNil ifFalse: [^Result error: problem]
+    ]
+    session := self.sandboxSession
     self.mcpServers isEmpty ifFalse: [
       written := self writeMcpConfig: (Json generate: #{"mcpServers" => self.mcpServers})
       written ifError: [:e |
         Logger error: "claude mcp config write failed"
+        self closeSandbox
         ^Result error: (ClaudeError mcpConfigFailed: e message)
       ]
       self.mcpConfigPath := written unwrap
@@ -854,25 +895,137 @@ typed Actor subclass: ClaudeBackend
         "model" => self.model,
         "reasoning" => self.reasoning,
         "systemPrompt" => self.systemPrompt,
-        "mcpConfigPath" => self.mcpConfigPath
+        "mcpConfigPath" => self.mcpConfigPath,
+        "settings" => (session isNil ifTrue: [nil] ifFalse: [session at: #settings])
       }
       resumeSessionId: self.resumeSessionId
     opened := CliProcess
       open: self.command
       args: args
       prefix: self.commandPrefix
-      env: self.env
+      env: (session isNil ifTrue: [self.env] ifFalse: [session at: #env])
       cleanEnv: self.cleanEnv
       dir: self.workspacePath
       errorClass: ClaudeError
     opened isError ifTrue: [
       Logger error: "claude launch failed"
       self removeMcpConfig
+      self closeSandbox
       ^Result error: opened error
     ]
     self.proc := opened unwrap
     Logger info: "claude process launched"
     Result ok: nil
+
+  // --- The sandbox ---
+
+  /// Makes the directory and the settings of a session in the sandbox. Answers what is wrong, or
+  /// nil.
+  openSandbox: sandbox :: Dictionary -> ClaudeError | Nil =>
+    System osFamily =:= "win32" ifTrue: [
+      ^ClaudeError sandboxUnavailable: "Claude Code's sandbox runs on macOS and Linux only"
+    ]
+    opened := ClaudeSandbox
+      open: sandbox
+      workspace: self.workspacePath
+      env: self.env
+      inherited: (self.cleanEnv ifTrue: [#{}] ifFalse: [ClaudeSandbox nodeVariables])
+      mcpConfigDir: self.mcpConfigDir
+    opened isError ifTrue: [^ClaudeError invalidOption: opened error]
+    self.sandboxSession := opened unwrap
+    nil
+
+  /// Ends what the session's commands left running, and removes the session's directory. The CLI
+  /// has ended before.
+  closeSandbox -> Nil =>
+    session := self.sandboxSession
+    session isNil ifTrue: [^nil]
+    self.sandboxSession := nil
+    self.sandboxConfirmed := false
+    SessionPrograms end: (session at: #mark) known: self.programs
+    self.programs := #{}
+    ClaudeSandbox remove: (session at: #dir)
+
+  /// Notes which programs of the session run now, at most once in a second.
+  lookAtPrograms -> Nil =>
+    session := self.sandboxSession
+    (session isNil or: [self nowMs - self.programsSeenAt < 1000]) ifTrue: [^nil]
+    self.programs := SessionPrograms find: (session at: #mark) known: self.programs
+    self.programsSeenAt := self nowMs
+    nil
+
+  /// Has the CLI say whether its sandbox is on, before it gets any work: it does that at the first
+  /// message, and `/cost` is one that it answers by itself. What it prints for that is dropped,
+  /// but for its `system` events. Answers the session's id, which is known then.
+  confirmSandbox: deadline :: Integer -> Result(Dictionary, ClaudeError) =>
+    [self sendJson: #{"type" => "user", "message" => #{"role" => "user", "content" => "/cost"}}]
+      on: Error
+      // What the CLI printed before it ended says why.
+      do: [:_e | Logger warn: "claude did not take the question about its sandbox"]
+    [
+      remaining := deadline - (DateTime now asTimestamp * 1000)
+      remaining <= 0
+        ifTrue: [^self sandboxFailed: "Claude Code did not say in time whether its sandbox is on"]
+      event := self readEvent: (remaining > 1000 ifTrue: [1000] ifFalse: [remaining])
+      ended := event isNil ifTrue: [nil] ifFalse: [self noteProbe: event]
+      ended isNil ifFalse: [^ended]
+    ] repeat
+
+  /// One event of `confirmSandbox:`. Answers how the start ended, or nil if it hasn't yet.
+  noteProbe: event :: Result(Dictionary, ClaudeError) -> Result(Dictionary, ClaudeError) | Nil =>
+    event isError ifTrue: [
+      self stopProcess
+      ^Result error: (self bootError: event error)
+    ]
+    msg := event unwrap
+    type := msg at: "type" ifAbsent: [nil]
+    type =:= "control_request" ifTrue: [self handleControl: msg]
+    type =:= "control_response" ifTrue: [self noteControlResponse: msg]
+    type =:= "system" ifTrue: [
+      problem := self noteInit: msg
+      problem isNil ifFalse: [^self sandboxFailed: problem]
+      self emitEvent: msg
+    ]
+    type =:= "result" ifFalse: [^nil]
+    (ClaudeBackend isFailure: msg) ifTrue: [^self startFailed: msg]
+    self.sandboxConfirmed
+      ifTrue: [Result ok: #{"threadId" => self.sessionId, "confirmed" => true}]
+      ifFalse: [self sandboxFailed: "Claude Code did not say whether its sandbox is on"]
+
+  sandboxFailed: problem :: String -> Result(Dictionary, ClaudeError) =>
+    Logger error: "claude sandbox was not confirmed"
+    self stopProcess
+    Result error: (ClaudeError sandboxUnavailable: problem)
+
+  /// The error for a CLI that ended before it had started.
+  bootError: error :: ClaudeError -> ClaudeError =>
+    (self.sandbox isNil not
+      and: [StderrTail does: error stderr say: #("sandbox required but unavailable")]
+    )
+      ifTrue: [
+        ClaudeError sandboxUnavailable: "the CLI has no working sandbox" |> withStderr: error stderr
+      ]
+      ifFalse: [ClaudeError startupFailed: "boot" detail: error]
+
+  /// Takes what a `system/init` says of the session; other messages change nothing. Answers what is
+  /// wrong with the sandbox that was asked for, or nil.
+  noteInit: msg :: Dictionary -> String | Nil =>
+    (msg at: "subtype" ifAbsent: [nil]) =:= "init" ifFalse: [^nil]
+    sid := msg at: "session_id" ifAbsent: [nil]
+    sid isNil ifFalse: [self.sessionId := sid]
+    self.tellsWhenRead := ClaudeBackend tellsWhenRead: msg
+    self.toolNames := (msg at: "tools" ifAbsent: [nil]) match: [
+      names :: List -> names;
+      _ -> #()
+    ]
+    self removeMcpConfig
+    Logger info: "claude session ready" metadata: #{"sessionId" => (LogSafe id: sid)}
+    (sid =/= nil and: [self.resumeSessionId =/= nil and: [sid =/= self.resumeSessionId]])
+      ifTrue: [Logger warn: "claude resumed under a different session id"]
+    self.sandbox isNil ifTrue: [^nil]
+    problem := ClaudeSandbox problemInInit: msg
+    self.sandboxConfirmed := problem isNil
+    problem
 
   /// The path is absolute, as the CLI runs in another directory than this node.
   writeMcpConfig: json :: String -> Result(String, Exception) =>
@@ -960,7 +1113,10 @@ typed Actor subclass: ClaudeBackend
     deadline := (DateTime now asTimestamp * 1000) + self.readTimeoutMs
     [
       self requestInitialize
-      self awaitFirstEvent: deadline
+      booted := self awaitFirstEvent: deadline
+      (self.sandbox isNil or: [booted isError])
+        ifTrue: [booted]
+        ifFalse: [self confirmSandbox: deadline]
     ]
       on: Error
       do: [:e |
@@ -986,7 +1142,7 @@ typed Actor subclass: ClaudeBackend
     event isNil ifTrue: [^self awaitFirstEvent: deadline]
     event isError ifTrue: [
       self stopProcess
-      ^Result error: (ClaudeError startupFailed: "boot" detail: event error)
+      ^Result error: (self bootError: event error)
     ]
     msg := event unwrap
     ((msg at: "type" ifAbsent: [nil]) =:= "control_request") ifTrue: [
@@ -1005,13 +1161,10 @@ typed Actor subclass: ClaudeBackend
     ((msg at: "type" ifAbsent: [nil]) =:= "system") ifTrue: [
       ((msg at: "subtype" ifAbsent: [nil]) =:= "init") ifTrue: [
         // A future CLI may emit init on boot — take the real id.
-        sid := msg at: "session_id" ifAbsent: [nil]
-        self.sessionId := sid
-        self.tellsWhenRead := ClaudeBackend tellsWhenRead: msg
-        self removeMcpConfig
-        Logger info: "claude session ready" metadata: #{"sessionId" => (LogSafe id: sid)}
+        problem := self noteInit: msg
+        problem isNil ifFalse: [^self sandboxFailed: problem]
         self emitEvent: msg
-        ^Result ok: #{"threadId" => sid, "confirmed" => true}
+        ^Result ok: #{"threadId" => self.sessionId, "confirmed" => true}
       ]
     ]
     self emitEvent: msg
@@ -1046,7 +1199,8 @@ typed Actor subclass: ClaudeBackend
     Logger error: "claude session failed to start"
     self stopProcess
     error := self resultError: msg
-    error kind =:= "unknown_session" ifTrue: [^Result error: error]
+    (#("unknown_session", "sandbox_unavailable") includes: error kind)
+      ifTrue: [^Result error: error]
     Result error: (ClaudeError startupFailed: "boot" detail: error)
 
   /// Session handle until init arrives: the resume id when resuming
@@ -1094,6 +1248,7 @@ typed Actor subclass: ClaudeBackend
   /// terminal event yet (caller should call again), a Result ok on the
   /// `result` success message, or a Result error on failure/timeout.
   streamStep -> Result(Dictionary, AgentError) | Nil =>
+    self lookAtPrograms
     event := self readEvent: 1000
     event isNil ifTrue: [^nil]
     outcome := event isError ifTrue: [event] ifFalse: [self handleMessage: event unwrap]
@@ -1111,14 +1266,10 @@ typed Actor subclass: ClaudeBackend
     type =:= "command_lifecycle" ifTrue: [^self noteLifecycle: msg]
     // init arrives after the first user message (see startSession):
     // record the real session id, keep streaming.
-    ((type =:= "system") and: [(msg at: "subtype" ifAbsent: [nil]) =:= "init"]) ifTrue: [
-      sid := msg at: "session_id" ifAbsent: [nil]
-      sid isNil ifFalse: [self.sessionId := sid]
-      self.tellsWhenRead := ClaudeBackend tellsWhenRead: msg
-      self removeMcpConfig
-      Logger info: "claude session ready" metadata: #{"sessionId" => (LogSafe id: sid)}
-      (sid =/= nil and: [self.resumeSessionId =/= nil and: [sid =/= self.resumeSessionId]])
-        ifTrue: [Logger warn: "claude resumed under a different session id"]
+    type =:= "system" ifTrue: [
+      problem := self noteInit: msg
+      // The sandbox was on before. The agent must not go on without it.
+      problem isNil ifFalse: [^self sandboxFailed: problem]
     ]
     // system/assistant/user/stream_event and anything else:
     // observable, never terminal.
@@ -1273,8 +1424,9 @@ typed Actor subclass: ClaudeBackend
       _ -> nil
     ]
     (msg includesKey: "errors") ifTrue: [safe := safe at: "errors" put: #(text)]
-    (ClaudeBackend isUnknownSession: msg)
-      ifTrue: [ClaudeError unknownSession: text message: safe]
+    (ClaudeBackend isUnknownSession: msg) ifTrue: [^ClaudeError unknownSession: text message: safe]
+    (msg at: "startup_failure_reason" ifAbsent: [nil]) =:= "sandbox_required_unavailable"
+      ifTrue: [ClaudeError sandboxUnavailable: text]
       ifFalse: [ClaudeError turnFailed: safe detail: text]
 
   /// Result for a successful `result` message.
@@ -1411,6 +1563,16 @@ typed Actor subclass: ClaudeBackend
       d :: Dictionary -> d;
       _ -> #{}
     ]
+    (self.sandbox isNil or: [self.sandboxConfirmed]) ifFalse: [
+      // Nothing is allowed before the sandbox is confirmed, and nobody can be asked: `startSession`
+      // still runs, and this actor would take an answer only after it.
+      Logger warn: "claude asked before its sandbox was confirmed, denying"
+      self sendJson: (ClaudeBackend
+        denyResponse: requestId
+        message: "The session is still starting. Nothing is allowed before its sandbox is on."
+      )
+      ^self emitDenied: toolName toolUseId: toolUseId input: input
+    ]
     toolName =:= "AskUserQuestion" ifTrue: [
       Logger warn: "claude requires user input, failing turn"
       self sendJson: (ClaudeBackend
@@ -1427,6 +1589,8 @@ typed Actor subclass: ClaudeBackend
       self emitDenied: toolName toolUseId: toolUseId input: input
       ^Result error: (ClaudeError turnInputRequired: asked)
     ]
+    (toolName =:= "Bash" and: [self.sandboxConfirmed])
+      ifTrue: [^self sandboxAnswers: requestId input: input toolUseId: toolUseId]
     decision := ClaudeBackend
       decidePermission: toolName
       input: input
@@ -1453,10 +1617,41 @@ typed Actor subclass: ClaudeBackend
       ]
       ifFalse: [
         Logger debug: "claude denying: " ++ loggedTool
-        self sendJson: (ClaudeBackend denyResponse: requestId message: "Denied by policy.")
-        self emitDenied: toolName toolUseId: toolUseId input: input
+        self refuse: requestId tool: toolName toolUseId: toolUseId input: input
       ]
     nil
+
+  /// Answers a question about a command that will run in the sandbox: yes, unless "disallowedTools"
+  /// names it. The CLI asks about what it can't take apart, a loop for example. It has compared
+  /// the command with the rules before.
+  sandboxAnswers: requestId :: String
+      input: input :: Dictionary
+      toolUseId: toolUseId :: Object -> Nil =>
+    command := (input at: "command" ifAbsent: [nil]) match: [
+      text :: String -> text;
+      _ -> ""
+    ]
+    ((self.disallowedTools includes: "Bash")
+      or: [ClaudeRefusal isStopped: command by: self.disallowedTools]
+    )
+      ifTrue: [^self refuse: requestId tool: "Bash" toolUseId: toolUseId input: input]
+    // The settings already have the CLI ignore this wish.
+    inside := input removeKey: "dangerouslyDisableSandbox"
+    self sendJson: (ClaudeBackend allowResponse: requestId input: inside)
+    nil
+
+  refuse: requestId :: String
+      tool: toolName :: String
+      toolUseId: toolUseId :: Object
+      input: input :: Dictionary -> Nil =>
+    message := ClaudeRefusal
+      textFor: toolName
+      input: input
+      allowed: self.allowedTools
+      disallowed: self.disallowedTools
+      tools: self.toolNames
+    self sendJson: (ClaudeBackend denyResponse: requestId message: message)
+    self emitDenied: toolName toolUseId: toolUseId input: input
 
   /// What `toolName` may be called in the log.
   loggedTool: toolName :: String -> String =>
@@ -1680,12 +1875,16 @@ typed Actor subclass: ClaudeBackend
     self.heldOutcome := nil
     self.mcpStatusCount := 0
     self.readOnlyMarks := #{}
+    // Before the CLI ends, as its programs are then no longer its children.
+    self.programsSeenAt := 0
+    self lookAtPrograms
     (self hasField: #proc) ifTrue: [
       self.proc close
       self.proc stop
       self clearField: #proc
     ]
     self removeMcpConfig
+    self closeSandbox
     // Last, so that whatever `onEvent` does, the CLI has ended.
     [settled do: [:event | self emitEvent: event]]
       on: Exception

@@ -6,7 +6,7 @@
 %% this file). Like the real one (2.1.354) it prints nothing of its own accord:
 %% it answers an `initialize` control request, and prints its turn lines at
 %% each user message (its steered lines at one with a uuid, its takenBack lines at a
-%% request to drop one), its answered lines at each answer it gets, and its next
+%% request to drop one), its probe lines at `/cost`, its answered lines at each answer it gets, and its next
 %% status at each `mcp_status` request. Records argv.txt, env.txt, mcp.txt, pid.txt
 %% and stdin.txt in its directory.
 
@@ -19,6 +19,8 @@ main(Args) ->
     {ok, Bin} = file:read_file(filename:join(Dir, "script.json")),
     Script = json:decode(Bin),
     ok = file:write_file(filename:join(Dir, "pid.txt"), os:getpid()),
+    %% Out of this one's process group, and with nobody waiting for it.
+    [os:cmd(unicode:characters_to_list(C)) || C <- maps:get(<<"leaves">>, Script)],
     io:put_chars(standard_error, [[L, $\n] || L <- maps:get(<<"stderr">>, Script)]),
     print(maps:get(<<"boot">>, Script)),
     case maps:get(<<"exit">>, Script) of
@@ -72,6 +74,8 @@ answer(#{<<"type">> := <<"control_request">>, <<"request_id">> := Id,
         <<"none">> ->
             ok
     end;
+answer(#{<<"type">> := <<"user">>, <<"message">> := #{<<"content">> := <<"/cost">>}}, Script) ->
+    print(maps:get(<<"probe">>, Script));
 answer(#{<<"type">> := <<"user">>}, Script) ->
     print(maps:get(<<"turn">>, Script));
 answer(_, _) ->

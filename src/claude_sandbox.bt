@@ -1,0 +1,397 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// ClaudeSandbox — what `ClaudeBackend` does for its config key "sandbox": it checks the value,
+/// makes the settings for the CLI (`--settings`) and a directory for the session, and says whether
+/// the CLI has confirmed that its sandbox is on.
+///
+/// The directory is `ba-<random>` in "tempDir", closed to other users:
+/// - `t`: the temporary directory of the session's commands. They can write there.
+/// - `env.sh`: read by the shell of each command. It sets `TMPDIR`, as the CLI takes another
+///   one, shared between sessions, if the path is longer than about 34 characters.
+/// - `owner`: the process id of this node and the mark of the session (see SessionPrograms), so
+///   that a later session can clear up after a node that was killed.
+///
+/// What the settings do was seen with Claude Code 2.1.358 on Linux; `ClaudeSandboxIntegrationTest`
+/// checks it with the CLI that is installed, and a stand-in for the model.
+internal typed Object subclass: ClaudeSandbox
+
+  /// The oldest CLI that is taken. An older one ignores settings that it doesn't know.
+  class oldestVersion -> List(Integer) => #(2, 1, 345)
+
+  /// The CLI's tools that change files.
+  class writingTools -> List(String) => #("Write", "Edit", "NotebookEdit")
+
+  /// The variable that marks what the session has started.
+  class markName -> String => "BEAMTALK_AGENTS_SESSION"
+
+  /// The CLI's own keys. No command gets them, whatever "allowEnv" says.
+  class keyNames -> List(String) =>
+    #(
+      "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+      "CLAUDE_CODE_MESSAGING_TOKEN"
+    )
+
+  // --- The value of "sandbox" ---
+
+  /// What the settings always have. The config may repeat it, but not say otherwise.
+  class fixed -> Dictionary =>
+    #{
+      "enabled" => true,
+      "autoAllowBashIfSandboxed" => true,
+      "failIfUnavailable" => true,
+      "allowUnsandboxedCommands" => false
+    }
+
+  class fixedForNetwork -> Dictionary =>
+    #{"strictAllowlist" => true, "allowLocalBinding" => false}
+
+  /// May the agent only read? No if `sandbox` is nil.
+  class isReadOnly: sandbox :: Object -> Boolean =>
+    sandbox match: [
+      #{"readOnly" => value} -> value =:= true;
+      _ -> false
+    ]
+
+  /// What is wrong with the config of a session that has a "sandbox", or nil. The text has no
+  /// values in it.
+  class problemIn: config :: Dictionary -> String | Nil =>
+    sandbox :: Dictionary := config at: "sandbox"
+    #(
+      self problemInSandbox: sandbox,
+      self problemInFilesystem: (sandbox at: "filesystem" ifAbsent: [nil]),
+      self problemInNetwork: (sandbox at: "network" ifAbsent: [nil]),
+      self problemAround: config
+    ) detect: [:each :: Object | each notNil] ifNone: [nil]
+
+  class problemInSandbox: sandbox :: Dictionary -> String | Nil =>
+    problem := self
+      problemIn: sandbox
+      called: "sandbox"
+      fixed: self fixed
+      types: #{
+        "readOnly" => #boolean,
+        "copyDir" => #string,
+        "tempDir" => #string,
+        "allowEnv" => #strings,
+        "filesystem" => #dictionary,
+        "network" => #dictionary
+      }
+    problem isNil ifFalse: [^problem]
+    (sandbox at: "readOnly" ifAbsent: [nil]) isNil
+      ifTrue: [^"sandbox needs readOnly: true if the agent may only read, else false"]
+    #("copyDir", "tempDir") do: [:key |
+      path := sandbox at: key ifAbsent: [nil]
+      (path isNil or: [self isPlace: path]) ifFalse: [^"sandbox: {key} must be {self placeWords}"]
+    ]
+    names := self listAt: "allowEnv" in: sandbox
+    (names anySatisfy: [:name | self keyNames includes: name])
+      ifTrue: [^"sandbox: allowEnv can't have the CLI's own keys"]
+    nil
+
+  class problemInFilesystem: given :: Object -> String | Nil =>
+    files :: Dictionary := given match: [
+      dictionary :: Dictionary -> dictionary;
+      _ -> #{}
+    ]
+    keys := #("allowRead", "denyRead", "allowWrite", "denyWrite")
+    types := keys inject: #{} into: [:all :: Dictionary :key :: String | all at: key put: #strings]
+    problem := self problemIn: files called: "sandbox: filesystem" fixed: #{} types: types
+    problem isNil ifFalse: [^problem]
+    keys do: [:key |
+      ((self listAt: key in: files) allSatisfy: [:each | self isPlace: each])
+        ifFalse: [^"sandbox: each path in {key} must be {self placeWords}"]
+    ]
+    nil
+
+  class problemInNetwork: given :: Object -> String | Nil =>
+    network :: Dictionary := given match: [
+      dictionary :: Dictionary -> dictionary;
+      _ -> #{}
+    ]
+    self
+      problemIn: network
+      called: "sandbox: network"
+      fixed: self fixedForNetwork
+      types: #{"allowedDomains" => #strings, "deniedDomains" => #strings}
+
+  /// Other keys of the config with which the sandbox would not hold.
+  class problemAround: config :: Dictionary -> String | Nil =>
+    (config at: "permissionMode" ifAbsent: [nil]) =:= "bypassPermissions"
+      ifTrue: [^"permissionMode can't be bypassPermissions with a sandbox"]
+    sources := config at: "settingSources" ifAbsent: [nil]
+    (sources isNil or: [sources =:= #()])
+      ifFalse: [^"settingSources must be empty with a sandbox, as settings files can open it"]
+    (config at: "strictMcpConfig" ifAbsent: [nil]) =:= false
+      ifTrue: [^"strictMcpConfig can't be false with a sandbox, as MCP servers run outside of it"]
+    nil
+
+  class problemIn: given :: Dictionary
+      called: name :: String
+      fixed: fixed :: Dictionary
+      types: types :: Dictionary -> String | Nil =>
+    all := fixed keys
+      inject: types
+      into: [:sum :: Dictionary :key :: String | sum at: key put: #boolean]
+    problem := ConfigCheck problemIn: given types: all
+    problem isNil ifFalse: [^"{name}: {problem}"]
+    fixed keys do: [:key :: String |
+      wanted := fixed at: key
+      value := given at: key ifAbsent: [nil]
+      (value isNil or: [value =:= wanted]) ifFalse: [^"{name}: {key} can only be {wanted}"]
+    ]
+    nil
+
+  class listAt: key :: String in: given :: Dictionary -> List(String) =>
+    (given at: key ifAbsent: [nil]) match: [
+      list :: List -> list;
+      _ -> #()
+    ]
+
+  /// Can `path` be used in the settings? On Linux the CLI ignores most wildcards there without a
+  /// word.
+  class isPlace: path :: String -> Boolean =>
+    (path matchesRegex: "\\A/[^*?\\[\\]'\\x00-\\x1f]*\\z")
+      and: [(path matchesRegex: "/\\.\\.?(/|\\z)") not]
+
+  class placeWords -> String => "an absolute path without wildcards, quotes, '.' and '..'"
+
+  // --- A session ---
+
+  /// Makes the directory of a session. Answers
+  /// - `#dir`: its path,
+  /// - `#mark`: the value of `markName`,
+  /// - `#env`: the `env` to start the CLI with, and
+  /// - `#settings`: the settings for the CLI.
+  ///
+  /// `inherited` has the variables that the CLI gets from this node: none with a clean environment.
+  /// The error is a text without values.
+  class open: sandbox :: Dictionary
+      workspace: workspacePath :: String
+      env: env :: Dictionary
+      inherited: inherited :: Dictionary
+      mcpConfigDir: mcpConfigDir :: String | Nil -> Result(Dictionary, String) =>
+    root := (self realPlace: (sandbox at: "tempDir" ifAbsent: [nil]) or: File tempDirectory)
+    root isNil ifTrue: [^Result error: "sandbox: tempDir must be a directory that is there"]
+    workspace := (RealPath of: workspacePath) valueOr: workspacePath
+    // The text goes into the settings, where a wildcard would mean something.
+    (self isPlace: workspace)
+      ifFalse: [^Result error: "the path of the workspace must be {self placeWords}"]
+    (self is: root in: workspace)
+      ifTrue: [^Result error: "sandbox: tempDir can't be in the workspace"]
+    copy :: String | Nil := nil
+    (sandbox at: "copyDir" ifAbsent: [nil]) isNil ifFalse: [
+      copy := self realPlace: (sandbox at: "copyDir") or: ""
+      copy isNil ifTrue: [^Result error: "sandbox: copyDir must be a directory that is there"]
+      ((self is: copy in: workspace) or: [self is: workspace in: copy])
+        ifTrue: [^Result error: "sandbox: copyDir and the workspace can't be in one another"]
+    ]
+    mark := Uuid v4 asString
+    made := self makeDirectoryIn: root mark: mark
+    made isError
+      ifTrue: [^Result error: "the directory of the session could not be made in tempDir"]
+    dir := made unwrap
+    // Best effort: what is left over must not fail this session.
+    Result tryDo: [self sweep: root owner: (PrivateFile ownerOf: dir)]
+    temporary := "{dir}/t"
+    configDir := self configDirIn: (inherited merge: env) workspace: workspace
+    mcpRoot := (RealPath of: (mcpConfigDir ifNil: [File tempDirectory])) valueOr: root
+    files := self realFiles: (sandbox at: "filesystem" ifAbsent: [nil] |> ifNil: [#{}])
+    files isNil
+      ifTrue: [^self refuse: dir because: "sandbox: a path in filesystem can't be resolved"]
+    copies := copy isNil ifTrue: [#()] ifFalse: [#(copy)]
+    denyWrite := (self isReadOnly: sandbox) ifTrue: [#(workspace)] ifFalse: [#()]
+    filesystem := #{
+      "allowRead" => #(workspace, dir) ++ copies ++ (self listAt: "allowRead" in: files),
+      // Other sessions' directories, and their files with the keys of MCP servers.
+      "denyRead" => #("{root}/ba-*", "{mcpRoot}/beamtalk-agents-*") ++ configDir
+        ++ (self listAt: "denyRead" in: files),
+      "allowWrite" => #(temporary) ++ copies ++ (self listAt: "allowWrite" in: files),
+      // "allowWrite" can name a directory with these in it.
+      "denyWrite" => denyWrite ++ #("{dir}/env.sh", "{dir}/owner")
+        ++ (configDir select: [:each | File isDirectory: each])
+        ++ (self listAt: "denyWrite" in: files)
+    }
+    network := sandbox at: "network" ifAbsent: [nil] |> ifNil: [#{}]
+    domains :: Dictionary := #{
+      "allowedDomains" => (self listAt: "allowedDomains" in: network),
+      "deniedDomains" => (self listAt: "deniedDomains" in: network)
+    }
+    closed := self
+      closedNames: (inherited merge: env) keys
+      open: (self listAt: "allowEnv" in: sandbox)
+    settings := #{
+      "sandbox" => (self fixed merge: #{
+        "filesystem" => filesystem,
+        "network" => (domains merge: self fixedForNetwork),
+        "credentials" => #{
+          "envVars" => (closed collect: [:name | #{"name" => name, "mode" => "deny"}])
+        }
+      }
+      ),
+      // For the CLI's own tools, which run outside of the sandbox. The first also closes the home
+      // directory to commands.
+      "permissions" => #{
+        "blockReadsOutsideWorkingDirectories" => true,
+        "blockWritesOutsideWorkingDirectories" => true,
+        "additionalDirectories" => #(temporary) ++ copies
+      }
+    }
+    own := #{
+      "TMPDIR" => temporary,
+      "CLAUDE_CODE_TMPDIR" => temporary,
+      "CLAUDE_ENV_FILE" => "{dir}/env.sh",
+      self markName => mark
+    }
+    Result ok: #{
+      #dir => dir,
+      #mark => mark,
+      #env => ((self withoutOddNames: env inherited: inherited) merge: own),
+      #settings => settings
+    }
+
+  class refuse: dir :: String because: problem :: String -> Result(Dictionary, String) =>
+    self remove: dir
+    Result error: problem
+
+  /// The lists of "filesystem" with real paths, as a rule for a link need not hold for what it
+  /// leads to. Nil if one can't be told or used.
+  class realFiles: files :: Dictionary -> Dictionary | Nil =>
+    real := #{}
+    files keys do: [:key :: String |
+      paths := (self listAt: key in: files) collect: [:each | (RealPath of: each) valueOr: ""]
+      (paths allSatisfy: [:each | self isPlace: each]) ifFalse: [^nil]
+      real := real at: key put: paths
+    ]
+    real
+
+  /// The real path of the directory `path`, or of `other` if that is nil. Nil if there is none, or
+  /// if it can't be used in the settings.
+  class realPlace: path :: String | Nil or: other :: String -> String | Nil =>
+    real := (RealPath of: (path ifNil: [other])) valueOr: ""
+    ((self isPlace: real) and: [File isDirectory: real]) ifTrue: [real] ifFalse: [nil]
+
+  /// Is `path` the directory `dir`, or in it? Both are real paths.
+  class is: path :: String in: dir :: String -> Boolean =>
+    path =:= dir or: [dir =:= "/" or: [path startsWith: dir ++ "/"]]
+
+  /// Where the CLI keeps its sign-in and what was said in all sessions, as a list, which is empty
+  /// if `env` doesn't say.
+  class configDirIn: env :: Dictionary workspace: workspace :: String -> List(String) =>
+    home := env at: "HOME" ifAbsent: [nil]
+    given := env at: "CLAUDE_CONFIG_DIR" ifAbsent: [nil]
+      |> ifNil: [home isNil ifTrue: [nil] ifFalse: ["{home}/.claude"]]
+    given isNil ifTrue: [^#()]
+    path := (given startsWith: "/") ifTrue: [given] ifFalse: ["{workspace}/{given}"]
+    #((RealPath of: path) valueOr: path)
+
+  /// The names of the variables that commands don't get, out of those that the CLI has.
+  class closedNames: names :: List open: open :: List(String) -> List(String) =>
+    stay := CliProcess basicVariables ++ open
+    closed := names select: [:name :: String | (self isName: name) and: [(stay includes: name) not]]
+    // The CLI may have these from elsewhere, such as from a program before it.
+    (closed ++ self keyNames) asSet asList sort
+
+  /// The CLI refuses the settings if a variable is called otherwise.
+  class isName: name :: String -> Boolean =>
+    name matchesRegex: "\\A[A-Za-z_][A-Za-z0-9_]*\\z"
+
+  /// `env`, so that the CLI doesn't get those variables whose names it can't keep from commands.
+  class withoutOddNames: env :: Dictionary inherited: inherited :: Dictionary -> Dictionary =>
+    kept := env keys
+      inject: env
+      into: [:all :: Dictionary :name :: String |
+        (self isName: name) ifTrue: [all] ifFalse: [all removeKey: name]
+      ]
+    inherited keys
+      inject: kept
+      into: [:all :: Dictionary :name :: String |
+        (self isName: name) ifTrue: [all] ifFalse: [all at: name put: nil]
+      ]
+
+  /// This node's variables.
+  class nodeVariables -> Dictionary =>
+    lines :: List := Erlang os getenv
+    lines
+      inject: #{}
+      into: [:all :: Dictionary :entry :: Object |
+        line := "{Erlang unicode characters_to_binary: entry}"
+        name := (line splitOn: "=") first
+        // On Windows there are names that begin with "=".
+        name =:= "" ifTrue: [all] ifFalse: [all at: name put: (line drop: name size + 1)]
+      ]
+
+  // --- The directory ---
+  class makeDirectoryIn: root :: String mark: mark :: String -> Result(String, Exception) =>
+    dir := "{root}/ba-{Uuid v4 asString replaceAll: "-" with: "" |> take: 12}"
+    made := Result tryDo: [
+      (File mkdir: dir) unwrap
+      PrivateFile close: dir mode: 8r700
+      (File writeAll: "{dir}/owner" contents: "{System pid} {mark}") unwrap
+      (File writeAll: "{dir}/env.sh" contents: "export TMPDIR='{dir}/t'\n") unwrap
+      (File mkdir: "{dir}/t") unwrap
+      dir
+    ]
+    made isError ifTrue: [File deleteAll: dir]
+    made
+
+  /// Removes the directory of a session. Links in it are not followed.
+  class remove: dir :: String -> Nil =>
+    (File deleteAll: dir) isOk ifTrue: [^nil]
+    // A command can have closed a directory, as Go does with its modules.
+    Result tryDo: [
+      chmod := (Subprocess open: "chmod" args: #("-R", "u+rwX", dir)) unwrap
+      chmod readLine: 10000
+      chmod close
+    ]
+    (File deleteAll: dir) isOk
+      ifFalse: [Logger warn: "the directory of a claude session could not be removed"]
+    nil
+
+  /// Removes what a node that was killed left in `root` more than a day ago, and ends the programs
+  /// of that session.
+  class sweep: root :: String owner: owner :: Integer -> Nil =>
+    (File listDirectory: root) unwrap do: [:name :: String |
+      (name matchesRegex: "\\Aba-[0-9a-f]\{12}\\z") ifTrue: [
+        // Another node may remove it while we look.
+        Result tryDo: [self sweepSession: "{root}/{name}" owner: owner]
+      ]
+    ]
+    nil
+
+  class sweepSession: dir :: String owner: owner :: Integer -> Nil =>
+    note := "{dir}/owner"
+    age := DateTime now asTimestamp - (File lastModified: note) unwrap asTimestamp
+    ((PrivateFile ownerOf: dir) =:= owner and: [age > 86400]) ifFalse: [^nil]
+    #[pid, mark] := ((File readAll: note) unwrap splitOn: " ") asArray
+    (Uuid isValid: mark) ifFalse: [^nil]
+    (DuoHome isInUse: "node-{pid}") ifTrue: [^nil]
+    SessionPrograms end: mark known: #{}
+    self remove: dir
+
+  // --- What the CLI says ---
+
+  /// Why the `system/init` message of the CLI doesn't confirm the sandbox, or nil if it does.
+  class problemInInit: init :: Dictionary -> String | Nil =>
+    (init at: "sandbox_enabled" ifAbsent: [nil]) =:= true
+      ifFalse: [^"Claude Code did not confirm that its sandbox is on"]
+    (self isNewEnough: (init at: "claude_code_version" ifAbsent: [nil]))
+      ifTrue: [nil]
+      ifFalse: [
+        "Claude Code is older than {self oldestVersion collect: [:each | "{each}"] |> join: "."}, or doesn't say its version: update it"
+      ]
+
+  class isNewEnough: version :: Object -> Boolean =>
+    text := version match: [
+      given :: String -> given;
+      _ -> ""
+    ]
+    (text matchesRegex: "\\A[0-9]+\\.[0-9]+\\.[0-9]+([^0-9].*)?\\z") ifFalse: [^false]
+    parts := (text splitOn: "." |> take: 3)
+      collect: [:each :: String | (each replaceAllRegex: "[^0-9].*" with: "") asInteger]
+    self is: parts from: self oldestVersion
+
+  class is: parts :: List(Integer) from: oldest :: List(Integer) -> Boolean =>
+    oldest isEmpty ifTrue: [^true]
+    parts first =:= oldest first ifTrue: [^self is: parts rest from: oldest rest]
+    parts first > oldest first

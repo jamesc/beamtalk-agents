@@ -63,6 +63,7 @@ TestCase subclass: ClaudeBackendTest
       #env => #{},
       #cleanEnv => false,
       #commandPrefix => #(),
+      #sandbox => nil,
       #configProblem => nil
     }
     self assert: (ClaudeBackend settingsFrom: #{}) equals: defaults

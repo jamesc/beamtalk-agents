@@ -1,0 +1,77 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// Which programs belong to a session, and that they end with it.
+
+TestCase subclass: SessionProgramsTest
+
+  class serial -> Boolean => true
+
+  /// Rows of process id, parent, group, start and mark. 100 is this node.
+  testWhatBelongsToASession =>
+    rows := #(
+      #("1", "0", "1", "s", "0"),
+      #("100", "1", "100", "s", "0"),
+      #("200", "100", "200", "s", "1"),
+      #("201", "200", "200", "s", "0"),
+      #("202", "1", "200", "s", "0"),
+      #("203", "201", "203", "s", "0"),
+      #("300", "1", "300", "s", "0"),
+      #("301", "100", "100", "s", "0")
+    )
+    found := SessionPrograms in: rows known: #{} node: "100"
+    self assert: found keys sort equals: #("200", "201", "202", "203")
+
+  testWhatWasSeenBeforeIsStillFound =>
+    known := #{"203" => #{#start => "s", #group => "203"}}
+    // Its parent has ended, and it has a child in another group.
+    rows := #(
+      #("100", "1", "100", "s", "0"),
+      #("203", "1", "203", "s", "0"),
+      #("204", "203", "204", "s", "0")
+    )
+    found := SessionPrograms in: rows known: known node: "100"
+    self assert: found keys sort equals: #("203", "204")
+
+  testAnotherProgramWithTheSameIdIsNotTouched =>
+    known := #{"203" => #{#start => "s", #group => "200"}}
+    rows := #(#("100", "1", "100", "s", "0"), #("203", "1", "203", "later", "0"))
+    self assert: (SessionPrograms in: rows known: known node: "100") isEmpty
+
+  testThisNodeAndItsGroupAreNeverFound =>
+    rows := #(
+      #("100", "1", "50", "s", "1"),
+      #("101", "1", "50", "s", "0"),
+      #("200", "100", "50", "s", "1")
+    )
+    found := SessionPrograms in: rows known: #{} node: "100"
+    self assert: found keys equals: #("200")
+
+  testAProgramLeftBehindEndsWithTheSession =>
+    self
+      endsWithTheSession: "setsid sleep 604.25 >/dev/null 2>&1 </dev/null &"
+      named: "sleep 604.25"
+
+  testOneWithoutTheMarkEndsToo =>
+    // It is found through the shell that has started it, as with programs of macOS itself.
+    self
+      endsWithTheSession: "(env -u BEAMTALK_AGENTS_SESSION sleep 604.75; true) >/dev/null 2>&1 </dev/null &"
+      named: "sleep 604.75"
+
+  endsWithTheSession: command named: name =>
+    System osFamily =:= "win32" ifTrue: [^self skip: "no sandbox on Windows"]
+    (System findExecutable: "setsid") isNil ifTrue: [^self skip: "setsid is missing"]
+    dir := (File absolutePath: "target/bt-test-tmp/session-programs") unwrap
+    fake := FakeClaude in: dir script: #{#leaves => #(command)}
+    backend := ClaudeBackend
+      start: dir
+      config: #{"command" => fake, "sandbox" => #{"readOnly" => true}, "readTimeoutMs" => 10000}
+      onEvent: nil
+    patient := backend withTimeout: 30000
+    self assert: patient startSession isOk
+    running := [(OS run: "ps axww -o args= | grep -c '^{name}$' || true") trim]
+    self assert: running value equals: "1"
+    patient stopProcess
+    self assert: running value equals: "0"
+    backend stop
+    File deleteAll: dir
