@@ -31,9 +31,14 @@ jobs:
       - name: Install Beamtalk
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
-            curl -fsSL https://beamtalk.dev/install.sh | sh -s -- --nightly
-            cygpath -w "$HOME/.beamtalk/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.beamtalk/bin:$PATH"
+            # The last release with a Windows build. The installer refuses Windows since then.
+            version=0.11.2
+            name="beamtalk-$version-windows-x86_64.zip"
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name" "https://github.com/jamesc/beamtalk/releases/download/v$version/$name"
+            unzip -qo "$RUNNER_TEMP/$name" -d "$HOME/beamtalk"
+            bin="$HOME/beamtalk/beamtalk-$version/bin"
+            cygpath -w "$bin" >> "$GITHUB_PATH"
+            export PATH="$bin:$PATH"
           else
             curl -fsSL https://beamtalk.dev/install.sh | sudo sh -s -- --nightly --prefix /usr/local
           fi
