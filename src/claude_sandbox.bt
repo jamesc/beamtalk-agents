@@ -172,6 +172,7 @@ internal typed Object subclass: ClaudeSandbox
     root :: String := places at: #root
     files :: Dictionary := places at: #files
     cliFiles :: List(String) := places at: #cliFiles
+    git :: List(String) := places at: #git
     isReadOnly := self isReadOnly: sandbox
     mark := Uuid v4 asString
     made := self makeDirectoryIn: root mark: mark
@@ -193,10 +194,8 @@ internal typed Object subclass: ClaudeSandbox
       "allowWrite" => #(temporary) ++ copies ++ (ClaudePlaces listAt: "allowWrite" in: files),
       // "allowWrite" can name a directory with these in it.
       "denyWrite" => #("{dir}/env.sh", "{dir}/owner")
-        ++ (isReadOnly
-          ifTrue: [#(workspace) ++ (ClaudePlaces gitDirectoriesOf: workspace)]
-          ifFalse: [#()]
-        ) ++ (cliFiles select: [:each | File isDirectory: each]) ++ keptAsIs
+        ++ (isReadOnly ifTrue: [#(workspace) ++ git] ifFalse: [#()])
+        ++ (cliFiles select: [:each | File isDirectory: each]) ++ keptAsIs
     }
     open := #(workspace, temporary) ++ copies
     network := sandbox at: "network" ifAbsent: [nil] |> ifNil: [#{}]

@@ -369,7 +369,8 @@ there. A tool that is installed in the home directory needs `"allowRead"`.
 
 **Other sessions.** Commands and Claude's tools can't read what other sessions of this backend with a
 sandbox have, also of those that start later. If `"tempDir"` is left out, their directories are in
-`ba-<user id>` in the temporary directory, which only this user can open. A session *without* a sandbox
+`ba-<user id>` in the temporary directory, which only this user can open. If another user has made one
+of that name, no session starts: give a `"tempDir"` then. A session *without* a sandbox
 that has `"mcpServers"` writes their keys to the temporary directory of the system, or to its
 `"mcpConfigDir"`. So if there are such sessions too, give them an `"mcpConfigDir"` of their own, and
 give the same one to the sessions with a sandbox. Without it a command that runs already can read
@@ -400,7 +401,8 @@ allowed and denied. The CLI has to get `HOME`.
 
 **Git.** In a linked worktree or a submodule, Claude Code lets commands write in the `.git` directory of
 the main repository, which a commit needs. With `"readOnly" => true` the backend closes it for
-writing. With `false` a command can move the main repository's branches.
+writing, and refuses a workspace whose file `.git` isn't as git writes it or names a directory that
+isn't there. With `false` a command can move the main repository's branches.
 
 What the sandbox doesn't cover:
 

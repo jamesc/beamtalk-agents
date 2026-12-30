@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /// ClaudePlaces — the directories of a session of ClaudeSandbox as real paths, and whether they go
-/// together. In the CLI's settings the rule for the deeper place wins, and for the same place the
-/// one that allows it. So a place that has to be closed can't be an open one, nor be in it: there
-/// the CLI's own tools, which run outside of the sandbox, could read it.
+/// together. For reading, the CLI's rule for the deeper place wins, and for the same place the one
+/// that allows it. For writing, what denies wins. So a place that has to be closed can't be an open
+/// one, nor be in it: there the CLI's own tools, which run outside of the sandbox, could read it.
 internal typed Object subclass: ClaudePlaces
 
   /// The places for the config value `sandbox`:
@@ -12,7 +12,8 @@ internal typed Object subclass: ClaudePlaces
   /// - `#root`, where the directories of the sessions are made,
   /// - `#mcpRoot`, where the files for `--mcp-config` are written,
   /// - `#cli`: the CLI's directory, and `#cliFiles`: that and its file in the home directory,
-  /// - `#files`: the lists of "filesystem".
+  /// - `#files`: the lists of "filesystem",
+  /// - `#git`: for an agent that only reads, git's directories of the workspace that are elsewhere.
   ///
   /// `env` has all variables that the CLI will get. The error is a text without values.
   class for: sandbox :: Dictionary
@@ -50,7 +51,14 @@ internal typed Object subclass: ClaudePlaces
     (files isNil or: [(cliFiles allSatisfy: [:each | self isPlace: each]) not]) ifTrue: [
       ^Result error: "sandbox: a path in filesystem, HOME or CLAUDE_CONFIG_DIR can't be used"
     ]
+    git := (ClaudeSandbox isReadOnly: sandbox)
+      ifTrue: [self gitDirectoriesOf: workspace]
+      ifFalse: [#()]
+    git isNil ifTrue: [
+      ^Result error: "sandbox: the file .git of the workspace, or commondir in the directory it names, isn't as git writes it"
+    ]
     places := #{
+      #git => git,
       #workspace => workspace,
       #copies => copies,
       #root => root,
@@ -73,11 +81,19 @@ internal typed Object subclass: ClaudePlaces
     (open anySatisfy: [:each | (self is: each in: cli) or: [self is: cli in: each]]) ifTrue: [
       ^"sandbox: the workspace and copyDir can't have the CLI's own directory in them, nor be in it"
     ]
+    // Such a file .git would close what the session needs.
+    git :: List(String) := places at: #git
+    needed := #(places at: #root) ++ copies
+    (git anySatisfy: [:each | needed anySatisfy: [:one | self is: one in: each]]) ifTrue: [
+      ^"sandbox: tempDir and copyDir can't be in a directory that the workspace's file .git names"
+    ]
     files :: Dictionary := places at: #files
     cliFiles :: List(String) := places at: #cliFiles
     closed := made ++ cliFiles ++ (self listAt: "denyRead" in: files)
     allowed := open ++ (self listAt: "allowRead" in: files) ++ (self listAt: "allowWrite" in: files)
-    (allowed anySatisfy: [:each | closed includes: each])
+    (allowed
+      anySatisfy: [:each | closed anySatisfy: [:one | (self folded: one) =:= (self folded: each)]]
+    )
       ifTrue: ["sandbox: a place can't be both allowed and denied. tempDir, mcpConfigDir and the CLI's own directory are always denied"]
       ifFalse: [nil]
 
@@ -88,13 +104,13 @@ internal typed Object subclass: ClaudePlaces
     ]
 
   /// Can `path` be used in the settings? On Linux the CLI ignores most wildcards there without a
-  /// word.
+  /// word. A name that ends with a space would stay open to the CLI's own tools.
   class isPlace: path :: String -> Boolean =>
     (path matchesRegex: "\\A/[^*?\\[\\]'\\\\\\x00-\\x1f]*\\z")
-      and: [(path matchesRegex: "/\\.\\.?(/|\\z)") not]
+      and: [(path matchesRegex: "/\\.\\.?(/|\\z)| (/|\\z)") not]
 
   class placeWords -> String =>
-    "an absolute path without wildcards, quotes, backslashes, '.' and '..'"
+    "an absolute path without wildcards, quotes, backslashes, '.', '..' and names that end with a space"
 
   /// The lists of "filesystem" with real paths, as a rule for a link need not hold for what it
   /// leads to. Nil if one can't be told or used.
@@ -136,7 +152,13 @@ internal typed Object subclass: ClaudePlaces
 
   /// Is `path` the directory `dir`, or in it? Both are real paths.
   class is: path :: String in: dir :: String -> Boolean =>
-    path =:= dir or: [dir =:= "/" or: [path startsWith: dir ++ "/"]]
+    (self folded: path) =:= (self folded: dir)
+      or: [dir =:= "/" or: [(self folded: path) startsWith: (self folded: dir) ++ "/"]]
+
+  /// `path` to compare it with others: on macOS upper and lower case are mostly the same.
+  class folded: path :: String -> String =>
+    {_, name} := Erlang os type
+    name =:= #darwin ifTrue: [path lowercase] ifFalse: [path]
 
   /// Where the CLI keeps its sign-in and what was said in all sessions.
   class cliDirectory: home :: String
@@ -147,25 +169,36 @@ internal typed Object subclass: ClaudePlaces
     absolute := (path startsWith: "/") ifTrue: [path] ifFalse: ["{workspace}/{path}"]
     (RealPath of: absolute) valueOr: ""
 
-  /// The directories of git outside of `workspace` that belong to it, if it is a linked worktree or
-  /// a submodule. The CLI lets commands write in them. A file that isn't as git makes it names
-  /// none.
-  class gitDirectoriesOf: workspace :: String -> List(String) =>
+  /// The directories of git that belong to `workspace` but are elsewhere, as for a linked worktree
+  /// or a submodule. The CLI lets commands write in them. Nil if the files that name them aren't
+  /// just as git writes them: the CLI may read such a file in another way.
+  class gitDirectoriesOf: workspace :: String -> List(String) | Nil =>
     here := workspace
     [(File entryType: "{here}/.git") isOk or: [here =:= "/"]]
       whileFalse: [here := File parentDirectory: here]
-    own := self place: "gitdir: " in: "{here}/.git" from: here
-    own isNil ifTrue: [^#()]
-    main := self place: "" in: "{own}/commondir" from: own
-    main isNil ifTrue: [#(own)] ifFalse: [#(own, main)]
+    (File entryType: "{here}/.git") match: [
+      Result ok: #directory -> #();
+      Result ok: #file -> self linkedBy: "{here}/.git" from: here;
+      Result ok: _ -> (self directory: "{here}/.git") ifNotNil: [:real | #(real)];
+      Result error: _ -> #()
+    ]
 
-  /// The directory that the one line of the small file `path` names after `prefix`, or nil.
+  class linkedBy: file :: String from: dir :: String -> List(String) | Nil =>
+    own := self place: "gitdir: " in: file from: dir
+    own isNil ifTrue: [^nil]
+    (File entryType: "{own}/commondir") isError ifTrue: [^#(own)]
+    main := self place: "" in: "{own}/commondir" from: own
+    main isNil ifTrue: [nil] ifFalse: [#(own, main)]
+
+  /// The directory that the only line of the file `path` names after `prefix`, or nil.
   class place: prefix :: String in: path :: String from: dir :: String -> String | Nil =>
     // Reading something else, such as a pipe, could take forever.
     isSmall := ((File entryType: path) valueOr: #other) =:= #file
-      and: [((File size: path) valueOr: 0) < 5000]
+      and: [((File size: path) valueOr: 5000) < 5000]
     isSmall ifFalse: [^nil]
-    line := ((File readAll: path) valueOr: "") trim
-    ((line startsWith: prefix) and: [line size > prefix size]) ifFalse: [^nil]
-    named := line drop: prefix size
+    text := (File readAll: path) valueOr: ""
+    ((text startsWith: prefix) and: [text matchesRegex: "\\A[^\\x00-\\x1f]+\\n?\\z"])
+      ifFalse: [^nil]
+    named := (text drop: prefix size) replaceAll: "\n" with: ""
+    (named =:= "" or: [(named =:= named trim) not]) ifTrue: [^nil]
     self directory: ((named startsWith: "/") ifTrue: [named] ifFalse: ["{dir}/{named}"])
